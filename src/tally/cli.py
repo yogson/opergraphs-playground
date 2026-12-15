@@ -1,0 +1,180 @@
+"""Command-line interface: ``tally add | list | remove | report``."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import sys
+from collections.abc import Callable, Sequence
+from decimal import Decimal
+from typing import Final
+
+from tally import __version__
+from tally.models import (
+    ValidationError,
+    normalise_category,
+    parse_amount,
+    parse_date,
+    parse_month,
+)
+from tally.report import build_report, format_amount, render_expenses, render_text
+from tally.storage import DB_ENV_VAR, ExpenseStore, StorageError, resolve_db_path
+
+PROG: Final = "tally"
+
+Handler = Callable[[ExpenseStore, argparse.Namespace], str]
+
+
+def today() -> dt.date:
+    """Today's date; a separate function so tests can pin it."""
+    return dt.date.today()
+
+
+# -- argument converters -------------------------------------------------------
+
+
+def _amount_arg(text: str) -> Decimal:
+    try:
+        return parse_amount(text)
+    except ValidationError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _date_arg(text: str) -> dt.date:
+    try:
+        return parse_date(text)
+    except ValidationError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _month_arg(text: str) -> str:
+    try:
+        return parse_month(text)
+    except ValidationError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _category_arg(text: str) -> str:
+    try:
+        return normalise_category(text)
+    except ValidationError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or greater")
+    return value
+
+
+# -- parser --------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create the argument parser with all sub-commands."""
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="A small command-line expense tracker.",
+        epilog=f"The database path can also be set with the {DB_ENV_VAR} variable.",
+    )
+    parser.add_argument("--version", action="version", version=f"{PROG} {__version__}")
+    parser.add_argument(
+        "--db",
+        metavar="PATH",
+        help=f"JSON database file (default: ${DB_ENV_VAR} or the user data dir)",
+    )
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
+
+    add = commands.add_parser("add", help="record an expense")
+    add.add_argument("amount", type=_amount_arg, help="amount, e.g. 12.50")
+    add.add_argument("category", type=_category_arg, help="category, e.g. food")
+    add.add_argument("--note", "-n", default="", help="free-text note")
+    add.add_argument("--date", "-d", type=_date_arg, help="YYYY-MM-DD (default: today)")
+    add.set_defaults(handler=_cmd_add)
+
+    listing = commands.add_parser("list", help="list expenses")
+    listing.add_argument(
+        "--category", "-c", type=_category_arg, help="only this category"
+    )
+    listing.add_argument("--month", "-m", type=_month_arg, help="only this YYYY-MM")
+    listing.add_argument(
+        "--limit", "-l", type=_positive_int, help="show only the latest N expenses"
+    )
+    listing.set_defaults(handler=_cmd_list)
+
+    remove = commands.add_parser("remove", help="delete an expense by id")
+    remove.add_argument("id", type=_positive_int, help="id shown by 'tally list'")
+    remove.set_defaults(handler=_cmd_remove)
+
+    report = commands.add_parser("report", help="totals by category and month")
+    report.add_argument("--month", "-m", type=_month_arg, help="only this YYYY-MM")
+    report.set_defaults(handler=_cmd_report)
+
+    return parser
+
+
+# -- command handlers -----------------------------------------------------------
+
+
+def _describe(expense_id: int, date: dt.date, amount: Decimal, category: str) -> str:
+    return f"#{expense_id}: {date.isoformat()} {format_amount(amount)} {category}"
+
+
+def _cmd_add(store: ExpenseStore, args: argparse.Namespace) -> str:
+    when: dt.date = args.date if args.date is not None else today()
+    expense = store.add(
+        date=when, amount=args.amount, category=args.category, note=args.note
+    )
+    return "Added " + _describe(
+        expense.id, expense.date, expense.amount, expense.category
+    )
+
+
+def _cmd_list(store: ExpenseStore, args: argparse.Namespace) -> str:
+    expenses = store.query(category=args.category, month=args.month)
+    if args.limit is not None:
+        expenses = expenses[-args.limit :]
+    return render_expenses(expenses)
+
+
+def _cmd_remove(store: ExpenseStore, args: argparse.Namespace) -> str:
+    expense = store.remove(args.id)
+    return "Removed " + _describe(
+        expense.id, expense.date, expense.amount, expense.category
+    )
+
+
+def _cmd_report(store: ExpenseStore, args: argparse.Namespace) -> str:
+    report = build_report(store.load(), month=args.month)
+    return render_text(report, month=args.month)
+
+
+# -- entry points ---------------------------------------------------------------
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the CLI and return the process exit code.
+
+    Exit codes: 0 success, 1 runtime failure (bad database, unknown id),
+    2 usage error (raised by argparse).
+    """
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    handler: Handler = args.handler
+    store = ExpenseStore(resolve_db_path(args.db))
+    try:
+        output = handler(store, args)
+    except (StorageError, ValidationError) as exc:
+        print(f"{PROG}: error: {exc}", file=sys.stderr)
+        return 1
+    print(output)
+    return 0
+
+
+def run() -> None:
+    """Console-script entry point."""
+    sys.exit(main())

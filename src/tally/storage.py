@@ -1,0 +1,225 @@
+"""JSON file storage for expenses.
+
+The store is a single JSON document::
+
+    {"version": 1, "next_id": 3, "expenses": [{"id": 1, ...}, {"id": 2, ...}]}
+
+Writes are atomic: the new document is written to a temporary file in the same
+directory, flushed to disk and moved over the old file with ``os.replace``, so
+a crash never leaves a half-written database behind. Ids are never reused,
+which is what ``next_id`` is for.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import tempfile
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+from typing import Final
+
+from tally.models import Expense, ValidationError
+
+DB_ENV_VAR: Final = "TALLY_DB"
+SCHEMA_VERSION: Final = 1
+
+
+class StorageError(Exception):
+    """Base class for every storage problem."""
+
+
+class CorruptStoreError(StorageError):
+    """The database file exists but its content cannot be trusted."""
+
+
+class ExpenseNotFoundError(StorageError):
+    """No expense has the requested id."""
+
+
+def default_db_path(env: Mapping[str, str] | None = None) -> Path:
+    """Where the database lives when the user does not say otherwise.
+
+    ``TALLY_DB`` wins, then ``$XDG_DATA_HOME/tally/expenses.json``, then
+    ``~/.local/share/tally/expenses.json``.
+    """
+    environment = os.environ if env is None else env
+    explicit = environment.get(DB_ENV_VAR)
+    if explicit:
+        return Path(explicit).expanduser()
+    data_home = environment.get("XDG_DATA_HOME")
+    root = Path(data_home) if data_home else Path.home() / ".local" / "share"
+    return root / "tally" / "expenses.json"
+
+
+def resolve_db_path(
+    cli_value: str | os.PathLike[str] | None,
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    """Pick the database path: ``--db`` first, then the environment, then default."""
+    if cli_value is not None and str(cli_value) != "":
+        return Path(cli_value).expanduser()
+    return default_db_path(env)
+
+
+@dataclass(frozen=True, slots=True)
+class _Snapshot:
+    """The decoded content of a database file."""
+
+    next_id: int
+    expenses: tuple[Expense, ...]
+
+
+class ExpenseStore:
+    """Reads and writes expenses in one JSON file."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    @property
+    def path(self) -> Path:
+        """The file backing this store."""
+        return self._path
+
+    # -- reading ---------------------------------------------------------
+
+    def load(self) -> list[Expense]:
+        """Return every expense in insertion order (empty if no file yet)."""
+        return list(self._read().expenses)
+
+    def get(self, expense_id: int) -> Expense:
+        """Return one expense or raise ``ExpenseNotFoundError``."""
+        for expense in self._read().expenses:
+            if expense.id == expense_id:
+                return expense
+        raise ExpenseNotFoundError(f"no expense with id {expense_id}")
+
+    def query(
+        self, *, category: str | None = None, month: str | None = None
+    ) -> list[Expense]:
+        """Return matching expenses ordered by date, then id."""
+        matches = [
+            expense
+            for expense in self._read().expenses
+            if (category is None or expense.category == category)
+            and (month is None or expense.month == month)
+        ]
+        return sorted(matches, key=lambda expense: (expense.date, expense.id))
+
+    # -- writing ---------------------------------------------------------
+
+    def add(
+        self,
+        *,
+        date: dt.date,
+        amount: Decimal,
+        category: str,
+        note: str = "",
+    ) -> Expense:
+        """Validate and append a new expense, returning it with its new id."""
+        snapshot = self._read()
+        expense = Expense(
+            id=snapshot.next_id,
+            date=date,
+            amount=amount,
+            category=category,
+            note=note,
+        )
+        self._write(snapshot.next_id + 1, [*snapshot.expenses, expense])
+        return expense
+
+    def remove(self, expense_id: int) -> Expense:
+        """Delete one expense and return what was removed."""
+        snapshot = self._read()
+        kept = [e for e in snapshot.expenses if e.id != expense_id]
+        if len(kept) == len(snapshot.expenses):
+            raise ExpenseNotFoundError(f"no expense with id {expense_id}")
+        removed = next(e for e in snapshot.expenses if e.id == expense_id)
+        self._write(snapshot.next_id, kept)
+        return removed
+
+    # -- internals -------------------------------------------------------
+
+    def _read(self) -> _Snapshot:
+        try:
+            text = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return _Snapshot(next_id=1, expenses=())
+        except UnicodeDecodeError as exc:
+            raise self._corrupt("file is not valid UTF-8") from exc
+        except OSError as exc:
+            raise StorageError(f"cannot read {self._path}: {exc.strerror}") from exc
+        try:
+            document = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise self._corrupt(
+                f"invalid JSON ({exc.msg} at line {exc.lineno})"
+            ) from exc
+        return self._decode(document)
+
+    def _decode(self, document: object) -> _Snapshot:
+        if not isinstance(document, dict):
+            raise self._corrupt("top-level value must be an object")
+        version = document.get("version")
+        if version != SCHEMA_VERSION:
+            raise self._corrupt(f"unsupported version {version!r}")
+        raw_expenses = document.get("expenses")
+        if not isinstance(raw_expenses, list):
+            raise self._corrupt("'expenses' must be a list")
+        expenses: list[Expense] = []
+        seen: set[int] = set()
+        for position, item in enumerate(raw_expenses, start=1):
+            if not isinstance(item, dict):
+                raise self._corrupt(f"entry {position} is not an object")
+            try:
+                expense = Expense.from_dict(item)
+            except ValidationError as exc:
+                raise self._corrupt(f"entry {position}: {exc}") from exc
+            if expense.id in seen:
+                raise self._corrupt(f"duplicate id {expense.id}")
+            seen.add(expense.id)
+            expenses.append(expense)
+        next_id = document.get("next_id")
+        highest = max(seen, default=0)
+        if isinstance(next_id, bool) or not isinstance(next_id, int):
+            raise self._corrupt("'next_id' must be an integer")
+        if next_id <= highest:
+            raise self._corrupt(f"'next_id' {next_id} is not above the highest id")
+        return _Snapshot(next_id=next_id, expenses=tuple(expenses))
+
+    def _corrupt(self, reason: str) -> CorruptStoreError:
+        return CorruptStoreError(f"corrupt database {self._path}: {reason}")
+
+    def _write(self, next_id: int, expenses: Iterable[Expense]) -> None:
+        payload = {
+            "version": SCHEMA_VERSION,
+            "next_id": next_id,
+            "expenses": [expense.to_dict() for expense in expenses],
+        }
+        try:
+            _atomic_write_json(self._path, payload)
+        except OSError as exc:
+            raise StorageError(f"cannot write {self._path}: {exc.strerror}") from exc
+
+
+def _atomic_write_json(path: Path, payload: Mapping[str, object]) -> None:
+    """Write ``payload`` to ``path`` so readers see the old or new file, never half."""
+    directory = path.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        dir=directory, prefix=f".{path.name}.", suffix=".tmp"
+    )
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise

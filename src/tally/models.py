@@ -1,0 +1,183 @@
+"""Domain model for tally: the ``Expense`` record and its validation rules.
+
+All validation lives here so that every entry point (the CLI, the JSON store)
+enforces the same rules and reports problems with ``ValidationError``.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from typing import Final
+
+CENT: Final = Decimal("0.01")
+MAX_AMOUNT: Final = Decimal("1000000000")
+MAX_CATEGORY_LENGTH: Final = 40
+MAX_NOTE_LENGTH: Final = 200
+
+_CATEGORY_RE: Final = re.compile(r"[a-z0-9][a-z0-9 _-]*")
+_DATE_RE: Final = re.compile(r"\d{4}-\d{2}-\d{2}")
+_MONTH_RE: Final = re.compile(r"(\d{4})-(\d{2})")
+
+_REQUIRED_KEYS: Final = ("id", "date", "amount", "category")
+
+
+class ValidationError(ValueError):
+    """Raised when expense data does not satisfy the model's rules."""
+
+
+def parse_amount(value: str | int | Decimal) -> Decimal:
+    """Convert user input to a ``Decimal``.
+
+    Floats are rejected on purpose: they cannot represent money exactly.
+    Strings may carry surrounding whitespace but not thousands separators.
+    """
+    if isinstance(value, bool) or not isinstance(value, str | int | Decimal):
+        raise ValidationError(f"amount must be a string, int or Decimal, not {value!r}")
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raise ValidationError("amount must not be empty")
+        try:
+            return Decimal(text)
+        except InvalidOperation:
+            raise ValidationError(f"invalid amount: {value!r}") from None
+    return Decimal(value)
+
+
+def parse_date(text: str) -> dt.date:
+    """Parse a strict ISO ``YYYY-MM-DD`` date."""
+    candidate = text.strip()
+    if not _DATE_RE.fullmatch(candidate):
+        raise ValidationError(f"invalid date {text!r}: expected YYYY-MM-DD")
+    try:
+        return dt.date.fromisoformat(candidate)
+    except ValueError:
+        raise ValidationError(f"invalid date {text!r}: no such day") from None
+
+
+def parse_month(text: str) -> str:
+    """Validate a ``YYYY-MM`` month key and return it normalised."""
+    candidate = text.strip()
+    match = _MONTH_RE.fullmatch(candidate)
+    if match is None or not 1 <= int(match.group(2)) <= 12:
+        raise ValidationError(f"invalid month {text!r}: expected YYYY-MM")
+    return candidate
+
+
+def normalise_category(text: str) -> str:
+    """Lower-case and trim a category name, then validate it."""
+    category = " ".join(text.split()).lower()
+    if not category:
+        raise ValidationError("category must not be empty")
+    if len(category) > MAX_CATEGORY_LENGTH:
+        raise ValidationError(
+            f"category is longer than {MAX_CATEGORY_LENGTH} characters"
+        )
+    if not _CATEGORY_RE.fullmatch(category):
+        raise ValidationError(
+            f"invalid category {text!r}: use letters, digits, spaces, '_' or '-'"
+        )
+    return category
+
+
+def _normalise_amount(amount: Decimal) -> Decimal:
+    if not amount.is_finite():
+        raise ValidationError("amount must be a finite number")
+    if amount <= 0:
+        raise ValidationError("amount must be greater than zero")
+    if amount >= MAX_AMOUNT:
+        raise ValidationError(f"amount must be less than {MAX_AMOUNT}")
+    cents = amount.quantize(CENT)
+    if cents != amount:
+        raise ValidationError("amount must have at most 2 decimal places")
+    return cents
+
+
+def _normalise_note(note: str) -> str:
+    cleaned = note.strip()
+    if "\n" in cleaned or "\r" in cleaned:
+        raise ValidationError("note must be a single line")
+    if len(cleaned) > MAX_NOTE_LENGTH:
+        raise ValidationError(f"note is longer than {MAX_NOTE_LENGTH} characters")
+    return cleaned
+
+
+@dataclass(frozen=True, slots=True)
+class Expense:
+    """One recorded expense.
+
+    The constructor validates its input and normalises ``amount`` to exactly
+    two decimal places, ``category`` to lower case and ``note`` to a trimmed
+    single line.
+    """
+
+    id: int
+    date: dt.date
+    amount: Decimal
+    category: str
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        if isinstance(self.id, bool) or not isinstance(self.id, int):
+            raise ValidationError("id must be an integer")
+        if self.id < 1:
+            raise ValidationError("id must be a positive integer")
+        if isinstance(self.date, dt.datetime) or not isinstance(self.date, dt.date):
+            raise ValidationError("date must be a datetime.date")
+        if not isinstance(self.amount, Decimal):
+            raise ValidationError("amount must be a Decimal")
+        if not isinstance(self.category, str):
+            raise ValidationError("category must be a string")
+        if not isinstance(self.note, str):
+            raise ValidationError("note must be a string")
+        object.__setattr__(self, "amount", _normalise_amount(self.amount))
+        object.__setattr__(self, "category", normalise_category(self.category))
+        object.__setattr__(self, "note", _normalise_note(self.note))
+
+    @property
+    def month(self) -> str:
+        """The ``YYYY-MM`` key this expense belongs to."""
+        return f"{self.date.year:04d}-{self.date.month:02d}"
+
+    def to_dict(self) -> dict[str, str | int]:
+        """Serialise to JSON-compatible primitives (amount stays a string)."""
+        return {
+            "id": self.id,
+            "date": self.date.isoformat(),
+            "amount": str(self.amount),
+            "category": self.category,
+            "note": self.note,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> Expense:
+        """Build an ``Expense`` from ``to_dict`` output, validating every field."""
+        missing = [key for key in _REQUIRED_KEYS if key not in data]
+        if missing:
+            raise ValidationError(f"missing field(s): {', '.join(missing)}")
+        expense_id = data["id"]
+        raw_date = data["date"]
+        raw_amount = data["amount"]
+        category = data["category"]
+        note = data.get("note", "")
+        if isinstance(expense_id, bool) or not isinstance(expense_id, int):
+            raise ValidationError("id must be an integer")
+        if not isinstance(raw_date, str):
+            raise ValidationError("date must be a string")
+        if not isinstance(raw_amount, str):
+            raise ValidationError("amount must be stored as a string")
+        if not isinstance(category, str):
+            raise ValidationError("category must be a string")
+        if not isinstance(note, str):
+            raise ValidationError("note must be a string")
+        return cls(
+            id=expense_id,
+            date=parse_date(raw_date),
+            amount=parse_amount(raw_amount),
+            category=category,
+            note=note,
+        )
