@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+from decimal import Decimal
+
+import pytest
+
+from tally.models import (
+    MAX_CATEGORY_LENGTH,
+    MAX_NOTE_LENGTH,
+    Expense,
+    ValidationError,
+    normalise_category,
+    parse_amount,
+    parse_date,
+    parse_month,
+)
+
+from .conftest import make_expense
+
+
+def test_expense_normalises_fields() -> None:
+    expense = Expense(
+        id=1,
+        date=dt.date(2026, 1, 5),
+        amount=Decimal("5"),
+        category="  Eating   OUT ",
+        note="  lunch  ",
+    )
+    assert str(expense.amount) == "5.00"
+    assert expense.category == "eating out"
+    assert expense.note == "lunch"
+
+
+def test_expense_is_frozen() -> None:
+    expense = make_expense()
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        expense.id = 2  # type: ignore[misc]
+
+
+def test_month_property() -> None:
+    assert make_expense(date="2026-07-31").month == "2026-07"
+
+
+def test_expense_rejects_bad_amounts() -> None:
+    for amount in ["0", "-1.00", "NaN", "Infinity", "1.005", "1e9"]:
+        with pytest.raises(ValidationError):
+            make_expense(amount=amount)
+
+
+def test_expense_rejects_bad_categories() -> None:
+    for category in ["", "   ", "-food", "fo/od", "x" * (MAX_CATEGORY_LENGTH + 1)]:
+        with pytest.raises(ValidationError):
+            make_expense(category=category)
+
+
+def test_expense_rejects_bad_notes() -> None:
+    with pytest.raises(ValidationError, match="single line"):
+        make_expense(note="a\nb")
+    with pytest.raises(ValidationError, match="longer"):
+        make_expense(note="x" * (MAX_NOTE_LENGTH + 1))
+
+
+def test_expense_rejects_bad_ids_and_types() -> None:
+    for bad_id in (0, -3):
+        with pytest.raises(ValidationError, match="positive"):
+            make_expense(expense_id=bad_id)
+    with pytest.raises(ValidationError, match="Decimal"):
+        Expense(id=1, date=dt.date(2026, 1, 1), amount=1.5, category="x")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match=r"datetime\.date"):
+        Expense(
+            id=1,
+            date=dt.datetime(2026, 1, 1, 12, 0),
+            amount=Decimal(1),
+            category="x",
+        )
+
+
+def test_dict_round_trip() -> None:
+    expense = make_expense(amount="1234.50", note="rent share")
+    data = expense.to_dict()
+    assert data["amount"] == "1234.50"
+    assert data["date"] == "2026-01-10"
+    assert Expense.from_dict(data) == expense
+
+
+def test_from_dict_rejects_malformed_data() -> None:
+    mutations: list[dict[str, object]] = [
+        {"amount": 12.5},
+        {"id": "1"},
+        {"date": "10/01/2026"},
+        {"note": 5},
+        {"category": None},
+    ]
+    for change in mutations:
+        data: dict[str, object] = {**make_expense().to_dict(), **change}
+        with pytest.raises(ValidationError):
+            Expense.from_dict(data)
+    incomplete: dict[str, object] = dict(make_expense().to_dict())
+    del incomplete["amount"]
+    with pytest.raises(ValidationError, match="missing"):
+        Expense.from_dict(incomplete)
+
+
+def test_parsers() -> None:
+    assert parse_amount(" 12.5 ") == Decimal("12.5")
+    assert parse_amount(7) == Decimal(7)
+    for bad_amount in ("abc", "", 1.5, True):
+        with pytest.raises(ValidationError):
+            parse_amount(bad_amount)  # type: ignore[arg-type]
+    assert parse_date("2026-02-28") == dt.date(2026, 2, 28)
+    for bad_date in ("2026-02-30", "20260228", "2026-2-8", "yesterday"):
+        with pytest.raises(ValidationError):
+            parse_date(bad_date)
+    assert parse_month("2026-12") == "2026-12"
+    with pytest.raises(ValidationError):
+        parse_month("2026-13")
+    assert normalise_category("Food") == "food"
