@@ -36,6 +36,7 @@ tally import expenses.csv                               # add many expenses from
 | Command | What it does |
 | --- | --- |
 | `add AMOUNT CATEGORY [--note TEXT] [--date YYYY-MM-DD]` | Record an expense. Amounts are positive with at most 2 decimals. Categories are lower-cased. |
+| `add ...` (budget warning) | After saving, if the category has a budget and its total for the expense's month (from `--date`, else today) is above the budget, one line is printed to stderr, e.g. `tally: warning: food is over its 2026-12 budget: spent 260.00 of 250.00 (over by 10.00)`. It is printed on every such add, not only the first; equal to the budget is not over. stdout (`Added #N: ...`), the exit code `0` and the saved expense are unchanged. `import` never warns. |
 | `list [--category C] [--month YYYY-MM] [--limit N]` | Show expenses ordered by date, then id. `--limit` keeps the latest N. |
 | `remove ID` | Delete one expense. Ids are never reused. |
 | `report [--month YYYY-MM]` | Print the number of expenses, the grand total, and totals by category (with share) and by month. |
