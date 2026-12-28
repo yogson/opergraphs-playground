@@ -182,6 +182,18 @@ def build_parser() -> argparse.ArgumentParser:
     budget_set.set_defaults(handler=_cmd_budget_set)
     budget_list = budget_commands.add_parser("list", help="list monthly budgets")
     budget_list.set_defaults(handler=_cmd_budget_list)
+    budget_report = budget_commands.add_parser(
+        "report",
+        help="budget, spent and remaining per budgeted category "
+        "(alias of 'report --budgets')",
+    )
+    budget_report.add_argument(
+        "--month",
+        "-m",
+        type=_month_arg,
+        help="YYYY-MM (default: current month)",
+    )
+    budget_report.set_defaults(handler=_cmd_budget_report)
 
     return parser
 
@@ -217,10 +229,14 @@ def _cmd_remove(store: ExpenseStore, args: argparse.Namespace) -> str:
     )
 
 
+def _budget_report(store: ExpenseStore, month: str | None) -> str:
+    chosen = month if month is not None else f"{today():%Y-%m}"
+    return render_budget_report(store.budgets(), store.load(), month=chosen)
+
+
 def _cmd_report(store: ExpenseStore, args: argparse.Namespace) -> str:
     if args.budgets:
-        month: str = args.month if args.month is not None else f"{today():%Y-%m}"
-        return render_budget_report(store.budgets(), store.load(), month=month)
+        return _budget_report(store, args.month)
     report = build_report(store.load(), month=args.month)
     if args.format == "json":
         return render_json(report)
@@ -247,6 +263,10 @@ def _cmd_budget_set(store: ExpenseStore, args: argparse.Namespace) -> str:
 
 def _cmd_budget_list(store: ExpenseStore, args: argparse.Namespace) -> str:
     return render_budgets(store.budgets())
+
+
+def _cmd_budget_report(store: ExpenseStore, args: argparse.Namespace) -> str:
+    return _budget_report(store, args.month)
 
 
 # -- entry points ---------------------------------------------------------------

@@ -319,6 +319,55 @@ def test_report_budgets_without_budgets(
     assert out.strip() == "No budgets set."
 
 
+def test_budget_report_matches_report_budgets_default_month(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _seed_budgets(capsys, db)
+    expected = run(capsys, "--db", db, "report", "--budgets")
+    actual = run(capsys, "--db", db, "budget", "report")
+    assert actual == expected
+    assert actual[0] == 0
+    assert "OVER" in actual[1]
+
+
+@pytest.mark.parametrize("flag", ["--month", "-m"])
+def test_budget_report_month_matches_report_budgets(
+    capsys: pytest.CaptureFixture[str], db_path: Path, flag: str
+) -> None:
+    db = str(db_path)
+    _seed_budgets(capsys, db)
+    expected = run(capsys, "--db", db, "report", "--budgets", "--month", "2026-02")
+    actual = run(capsys, "--db", db, "budget", "report", flag, "2026-02")
+    assert actual == expected
+    assert "OVER" in actual[1]
+
+
+def test_budget_report_without_budgets(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    code, out, _ = run(capsys, "--db", str(db_path), "budget", "report")
+    assert code == 0
+    assert out.strip() == "No budgets set."
+
+
+@pytest.mark.parametrize("month", ["2026-13", "march", "2026-3"])
+def test_budget_report_invalid_month_is_usage_error(
+    capsys: pytest.CaptureFixture[str], db_path: Path, month: str
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--db", str(db_path), "budget", "report", "--month", month])
+    assert exc.value.code == 2
+    assert "month" in capsys.readouterr().err
+
+
+def test_budget_help_lists_report(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["budget", "--help"])
+    assert exc.value.code == 0
+    assert "report" in capsys.readouterr().out
+
+
 def test_report_without_budgets_flag_is_unchanged(
     capsys: pytest.CaptureFixture[str], db_path: Path
 ) -> None:
