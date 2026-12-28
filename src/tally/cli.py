@@ -7,6 +7,7 @@ import datetime as dt
 import sys
 from collections.abc import Callable, Sequence
 from decimal import Decimal
+from pathlib import Path
 from typing import Final
 
 from tally import __version__
@@ -27,7 +28,13 @@ from tally.report import (
     render_json,
     render_text,
 )
-from tally.storage import DB_ENV_VAR, ExpenseStore, StorageError, resolve_db_path
+from tally.storage import (
+    DB_ENV_VAR,
+    ExpenseStore,
+    StorageError,
+    resolve_db_path,
+    write_text_file,
+)
 
 PROG: Final = "tally"
 
@@ -135,6 +142,13 @@ def build_parser() -> argparse.ArgumentParser:
         default="text",
         help="output format (default: text); not allowed with --budgets unless text",
     )
+    report.add_argument(
+        "--output",
+        metavar="PATH",
+        type=Path,
+        help="write the report to PATH (overwriting it) instead of stdout; "
+        "not allowed with --budgets",
+    )
     report.set_defaults(handler=_cmd_report)
 
     budget = commands.add_parser("budget", help="manage monthly budgets")
@@ -218,14 +232,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "report" and args.budgets and args.format != "text":
         parser.error(f"--format {args.format} cannot be combined with --budgets")
+    if args.command == "report" and args.budgets and args.output is not None:
+        parser.error("--output cannot be combined with --budgets")
     handler: Handler = args.handler
     store = ExpenseStore(resolve_db_path(args.db))
     try:
         output = handler(store, args)
+        destination: Path | None = getattr(args, "output", None)
+        if destination is not None:
+            write_text_file(destination, output + "\n")
     except (StorageError, ValidationError) as exc:
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return 1
-    print(output)
+    if destination is None:
+        print(output)
+    else:
+        print(f"Wrote report to {destination}", file=sys.stderr)
     return 0
 
 

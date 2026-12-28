@@ -23,6 +23,7 @@ tally report                                            # totals by category and
 tally report --month 2026-03
 tally report --format json                              # machine-readable report
 tally report --format csv                               # flat CSV report
+tally report --format json --output report.json         # write to a file instead of stdout
 tally budget set food 250                               # monthly budget per category
 tally budget list
 tally report --budgets                                  # budget vs spent, current month
@@ -36,6 +37,7 @@ tally report --budgets --month 2026-02
 | `remove ID` | Delete one expense. Ids are never reused. |
 | `report [--month YYYY-MM]` | Print the number of expenses, the grand total, and totals by category (with share) and by month. |
 | `report [--month YYYY-MM] --format {text,json,csv}` | `text` (default) is the table above. `json` prints one JSON document and `csv` one CSV table (see below) to stdout. Not allowed together with `--budgets` (usage error, exit `2`). |
+| `report [--month YYYY-MM] [--format F] --output PATH` | Write exactly what would go to stdout into `PATH`, replacing an existing file (the directory must exist). Stdout stays empty; on success `Wrote report to PATH` is printed to stderr and the exit code is `0`. An unwritable `PATH` gives `tally: error: ...` and exit `1`. Not allowed together with `--budgets` (usage error, exit `2`, no file created). |
 | `report --budgets [--month YYYY-MM]` | Print only a table of budget, spent and remaining per budgeted category for the month (default: current). Overspent rows are marked `OVER`; the exit code stays `0`. |
 | `budget set CATEGORY AMOUNT` | Set the monthly budget of a category (overwrites the old one). Stored in the optional `budgets` object of the JSON file. |
 | `budget list` | Show the budgets sorted by category. |

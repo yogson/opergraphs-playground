@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -475,3 +476,114 @@ def test_report_budgets_with_csv_is_usage_error(
     with pytest.raises(SystemExit) as exc:
         main(["--db", str(db_path), "report", "--budgets", "--format", "csv"])
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("fmt", ["text", "json", "csv"])
+def test_report_output_writes_same_as_stdout(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path, fmt: str
+) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    _, expected, _ = run(capsys, "--db", db, "report", "--format", fmt)
+    target = tmp_path / "out.txt"
+    code, out, err = run(
+        capsys, "--db", db, "report", "--format", fmt, "--output", str(target)
+    )
+    assert (code, out) == (0, "")
+    assert err == f"Wrote report to {target}\n"
+    assert target.read_text(encoding="utf-8") == expected
+
+
+def test_report_output_overwrites_existing_file(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path
+) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    target = tmp_path / "out.json"
+    target.write_text("old content that is much longer than the report " * 500)
+    code, out, _ = run(
+        capsys, "--db", db, "report", "--format", "json", "--output", str(target)
+    )
+    assert (code, out) == (0, "")
+    assert json.loads(target.read_text(encoding="utf-8"))["count"] == 3
+
+
+def test_report_output_on_empty_database(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "out.csv"
+    code, out, _ = run(
+        capsys,
+        "--db",
+        str(db_path),
+        "report",
+        "--format",
+        "csv",
+        "--output",
+        str(target),
+    )
+    assert (code, out) == (0, "")
+    assert target.exists()
+
+
+def test_report_without_output_still_uses_stdout(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    for fmt in ("text", "json", "csv"):
+        code, out, err = run(capsys, "--db", db, "report", "--format", fmt)
+        assert (code, err) == (0, "")
+        assert out
+
+
+@pytest.mark.parametrize("kind", ["missing_dir", "directory"])
+def test_report_output_unwritable_path(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path, kind: str
+) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    target = tmp_path / "nope" / "out.txt" if kind == "missing_dir" else tmp_path
+    code, out, err = run(capsys, "--db", db, "report", "--output", str(target))
+    assert (code, out) == (1, "")
+    assert err.startswith("tally: error: cannot write ")
+    assert "Traceback" not in err
+    assert "Wrote report" not in err
+
+
+def test_report_output_permission_denied(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path
+) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    target = tmp_path / "locked.txt"
+    target.write_text("x")
+    target.chmod(0o400)
+    if os.access(target, os.W_OK):  # pragma: no cover - running as root
+        pytest.skip("permissions are not enforced for this user")
+    code, out, err = run(capsys, "--db", db, "report", "--output", str(target))
+    assert (code, out) == (1, "")
+    assert err.startswith("tally: error: ")
+    assert "Traceback" not in err
+
+
+@pytest.mark.parametrize("extra", [[], ["--format", "json"], ["--format", "csv"]])
+def test_report_budgets_with_output_is_usage_error(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path, extra: list[str]
+) -> None:
+    target = tmp_path / "out.txt"
+    with pytest.raises(SystemExit) as info:
+        main(
+            [
+                "--db",
+                str(db_path),
+                "report",
+                "--budgets",
+                "--output",
+                str(target),
+                *extra,
+            ]
+        )
+    assert info.value.code == 2
+    assert "--budgets" in capsys.readouterr().err
+    assert not target.exists()

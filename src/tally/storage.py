@@ -282,3 +282,14 @@ def _atomic_write_json(path: Path, payload: Mapping[str, object]) -> None:
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise
+
+
+def write_text_file(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` (UTF-8), replacing an existing file.
+
+    The parent directory must already exist; it is not created.
+    """
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        raise StorageError(f"cannot write {path}: {exc.strerror}") from exc
