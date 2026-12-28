@@ -20,6 +20,7 @@ from tally.models import (
 from tally.report import (
     build_report,
     format_amount,
+    render_budget_report,
     render_budgets,
     render_expenses,
     render_text,
@@ -118,6 +119,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     report = commands.add_parser("report", help="totals by category and month")
     report.add_argument("--month", "-m", type=_month_arg, help="only this YYYY-MM")
+    report.add_argument(
+        "--budgets",
+        action="store_true",
+        help="show budget, spent and remaining per budgeted category "
+        "(current month unless --month is given)",
+    )
     report.set_defaults(handler=_cmd_report)
 
     budget = commands.add_parser("budget", help="manage monthly budgets")
@@ -168,6 +175,9 @@ def _cmd_remove(store: ExpenseStore, args: argparse.Namespace) -> str:
 
 
 def _cmd_report(store: ExpenseStore, args: argparse.Namespace) -> str:
+    if args.budgets:
+        month: str = args.month if args.month is not None else f"{today():%Y-%m}"
+        return render_budget_report(store.budgets(), store.load(), month=month)
     report = build_report(store.load(), month=args.month)
     return render_text(report, month=args.month)
 

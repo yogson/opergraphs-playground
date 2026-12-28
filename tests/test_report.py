@@ -129,3 +129,21 @@ def test_render_budgets() -> None:
         ["food", "5.00"],
         ["rent", "900.00"],
     ]
+
+
+def test_render_budget_report_marks_only_overspent_rows() -> None:
+    from decimal import Decimal
+
+    from tally.report import render_budget_report
+
+    expenses = [
+        make_expense(1, date="2026-03-01", amount="50.00", category="food"),
+        make_expense(2, date="2026-03-02", amount="50.01", category="rent"),
+        make_expense(3, date="2026-04-02", amount="999.00", category="food"),
+    ]
+    budgets = {"rent": Decimal("50.00"), "food": Decimal("50.00")}
+    lines = render_budget_report(budgets, expenses, month="2026-03").splitlines()
+    assert [line.split() for line in lines[2:]] == [
+        ["food", "50.00", "50.00", "0.00"],
+        ["rent", "50.00", "50.01", "-0.01", "OVER"],
+    ]
