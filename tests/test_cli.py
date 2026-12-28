@@ -763,3 +763,91 @@ def test_import_invalid_utf8_is_a_clean_error(
     code, _, err = run(capsys, "--db", str(db_path), "import", str(source))
     assert code == 1
     assert "not valid UTF-8" in err
+
+
+# -- over-budget warning on add -----------------------------------------------------
+
+
+def _warn_setup(capsys: pytest.CaptureFixture[str], db: str) -> None:
+    run(capsys, "--db", db, "budget", "set", "food", "250")
+    run(capsys, "--db", db, "add", "250", "food", "--date", "2026-12-01")
+    run(capsys, "--db", db, "add", "500", "food", "--date", "2026-11-01")
+
+
+def test_add_warns_on_stderr_when_over_budget(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _warn_setup(capsys, db)
+    code, out, err = run(
+        capsys, "--db", db, "add", "10", "food", "--date", "2026-12-09"
+    )
+    assert code == 0
+    assert out == "Added #3: 2026-12-09 10.00 food\n"
+    assert err == (
+        "tally: warning: food is over its 2026-12 budget: "
+        "spent 260.00 of 250.00 (over by 10.00)\n"
+    )
+    # warned again on every add while still over
+    code, out, err = run(capsys, "--db", db, "add", "5", "food", "--date", "2026-12-10")
+    assert (code, out) == (0, "Added #4: 2026-12-10 5.00 food\n")
+    assert "spent 265.00 of 250.00 (over by 15.00)" in err
+    assert err.count("\n") == 1
+    code, out, _ = run(capsys, "--db", db, "list")
+    assert code == 0
+    assert out.count("food") == 4
+
+
+def test_add_no_warning_when_equal_or_under(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, "budget", "set", "food", "250")
+    code, out, err = run(
+        capsys, "--db", db, "add", "100", "food", "--date", "2026-12-01"
+    )
+    assert (code, err) == (0, "")
+    code, out, err = run(
+        capsys, "--db", db, "add", "150", "food", "--date", "2026-12-02"
+    )
+    assert (code, out, err) == (0, "Added #2: 2026-12-02 150.00 food\n", "")
+
+
+def test_add_no_warning_without_budget(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, "budget", "set", "rent", "10")
+    code, out, err = run(capsys, "--db", db, "add", "999", "food")
+    assert (code, out, err) == (0, "Added #1: 2026-03-15 999.00 food\n", "")
+
+
+def test_add_no_warning_when_only_other_month_is_over(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _warn_setup(capsys, db)
+    code, out, err = run(capsys, "--db", db, "add", "1", "food", "--date", "2026-10-01")
+    assert (code, out, err) == (0, "Added #3: 2026-10-01 1.00 food\n", "")
+
+
+def test_add_warning_defaults_to_current_month(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, "budget", "set", "food", "10")
+    code, out, err = run(capsys, "--db", db, "add", "12.5", "food")
+    assert code == 0
+    assert out == "Added #1: 2026-03-15 12.50 food\n"
+    assert "food is over its 2026-03 budget: spent 12.50 of 10.00 (over by 2.50)" in err
+
+
+def test_import_does_not_warn(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, "budget", "set", "food", "1")
+    src = tmp_path / "in.csv"
+    src.write_text("date,amount,category,note\n2026-03-01,50,food,\n")
+    code, _, err = run(capsys, "--db", db, "import", str(src))
+    assert (code, err) == (0, "")

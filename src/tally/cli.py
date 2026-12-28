@@ -21,6 +21,7 @@ from tally.models import (
 from tally.report import (
     build_report,
     format_amount,
+    over_budget_warning,
     render_budget_report,
     render_budgets,
     render_csv,
@@ -210,6 +211,14 @@ def _cmd_add(store: ExpenseStore, args: argparse.Namespace) -> str:
     expense = store.add(
         date=when, amount=args.amount, category=args.category, note=args.note
     )
+    warning = over_budget_warning(
+        store.budgets(),
+        store.load(),
+        category=expense.category,
+        month=expense.month,
+    )
+    if warning is not None:
+        print(f"{PROG}: warning: {warning}", file=sys.stderr)
     return "Added " + _describe(
         expense.id, expense.date, expense.amount, expense.category
     )

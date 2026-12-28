@@ -185,6 +185,33 @@ def render_budget_report(
     )
 
 
+def over_budget_warning(
+    budgets: Mapping[str, Decimal],
+    expenses: Iterable[Expense],
+    *,
+    category: str,
+    month: str,
+) -> str | None:
+    """Warning line when ``category`` is over its budget in ``month``, else ``None``.
+
+    Uses the same rule as the ``OVER`` mark: spent strictly greater than budget.
+    """
+    budget = budgets.get(category)
+    if budget is None:
+        return None
+    spent = sum(
+        (e.amount for e in expenses if e.category == category and e.month == month),
+        _ZERO,
+    )
+    if spent <= budget:
+        return None
+    return (
+        f"{category} is over its {month} budget: "
+        f"spent {_plain_amount(spent)} of {_plain_amount(budget)} "
+        f"(over by {_plain_amount(spent - budget)})"
+    )
+
+
 def render_text(report: Report, *, month: str | None = None) -> str:
     """Render the full text report: a summary line and two breakdown tables."""
     scope = f" for {month}" if month else ""

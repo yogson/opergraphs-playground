@@ -11,6 +11,7 @@ from tally.report import (
     Report,
     build_report,
     format_amount,
+    over_budget_warning,
     render_csv,
     render_expenses,
     render_json,
@@ -254,3 +255,42 @@ def test_render_csv_empty_report() -> None:
         ["section", "month", "category", "count", "total", "share"],
         ["total", "", "", "0", "0.00", ""],
     ]
+
+
+def test_over_budget_warning_over_equal_under_and_unbudgeted() -> None:
+    budgets = {"food": Decimal("250")}
+    expenses = [
+        make_expense(1, "2026-12-01", "250.00", "food"),
+        make_expense(2, "2026-12-05", "10.00", "food"),
+        make_expense(3, "2026-11-05", "500.00", "food"),
+        make_expense(4, "2026-12-05", "900.00", "rent"),
+    ]
+    assert over_budget_warning(budgets, expenses, category="food", month="2026-12") == (
+        "food is over its 2026-12 budget: spent 260.00 of 250.00 (over by 10.00)"
+    )
+    assert (
+        over_budget_warning(budgets, expenses[:1], category="food", month="2026-12")
+        is None
+    )
+    assert (
+        over_budget_warning(budgets, expenses[:0], category="food", month="2026-12")
+        is None
+    )
+    assert (
+        over_budget_warning(budgets, expenses, category="rent", month="2026-12") is None
+    )
+    assert (
+        over_budget_warning(budgets, expenses, category="food", month="2026-10") is None
+    )
+
+
+def test_over_budget_warning_has_no_thousands_separators() -> None:
+    warning = over_budget_warning(
+        {"rent": Decimal("1000")},
+        [make_expense(1, "2026-12-01", "1234.50", "rent")],
+        category="rent",
+        month="2026-12",
+    )
+    assert warning == (
+        "rent is over its 2026-12 budget: spent 1234.50 of 1000.00 (over by 234.50)"
+    )
