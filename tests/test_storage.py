@@ -10,12 +10,13 @@ from pathlib import Path
 import pytest
 
 from tally import storage
-from tally.models import ImportRow, ValidationError
+from tally.models import ImportRow, RecurringRule, ValidationError
 from tally.storage import (
     DB_ENV_VAR,
     CorruptStoreError,
     ExpenseNotFoundError,
     ExpenseStore,
+    RuleNotFoundError,
     StorageError,
     default_db_path,
     resolve_db_path,
@@ -374,3 +375,172 @@ def test_import_csv_row_numbers_count_lines_from_the_header(
     assert (result.rows_read, result.imported) == (4, 0)
     assert [e.row for e in result.errors] == [3, 5, 6]
     assert not store.path.exists()
+
+
+# -- recurring rules -------------------------------------------------------------
+
+
+def _doc(store: ExpenseStore) -> dict[str, object]:
+    return json.loads(store.path.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+
+
+def _add_rule(store: ExpenseStore, category: str = "rent") -> RecurringRule:
+    return store.add_rule(
+        category=category,
+        amount=Decimal("900"),
+        every="monthly",
+        start=dt.date(2026, 1, 31),
+    )
+
+
+def test_add_rule_stores_under_recurring_key(store: ExpenseStore) -> None:
+    rule = store.add_rule(
+        category="Rent",
+        amount=Decimal("900"),
+        every="weekly",
+        start=dt.date(2026, 1, 1),
+        end=dt.date(2026, 2, 1),
+        note="flat",
+    )
+    assert rule.id == 1
+    assert _doc(store)["recurring"] == [
+        {
+            "id": 1,
+            "category": "rent",
+            "amount": "900.00",
+            "every": "weekly",
+            "start": "2026-01-01",
+            "end": "2026-02-01",
+            "note": "flat",
+        }
+    ]
+    assert store.rules() == [rule]
+
+
+def test_rule_ids_are_never_reused(store: ExpenseStore) -> None:
+    assert _add_rule(store).id == 1
+    assert _add_rule(store).id == 2
+    store.remove_rule(2)
+    assert _add_rule(store).id == 3
+    store.remove_rule(1)
+    store.remove_rule(3)
+    assert store.rules() == []
+    assert _add_rule(store).id == 4
+
+
+def test_no_recurring_key_while_no_rules(store: ExpenseStore) -> None:
+    store.add(date=dt.date(2026, 1, 1), amount=Decimal("5"), category="food")
+    assert "recurring" not in _doc(store)
+    assert "recurring_next_id" not in _doc(store)
+    _add_rule(store)
+    store.remove_rule(1)
+    assert "recurring" not in _doc(store)
+    assert store.rules() == []
+
+
+def test_every_write_keeps_rules(store: ExpenseStore, tmp_path: Path) -> None:
+    rule = _add_rule(store)
+    store.add(date=dt.date(2026, 1, 1), amount=Decimal("5"), category="food")
+    assert store.rules() == [rule]
+    store.set_budget("food", Decimal("50"))
+    assert store.rules() == [rule]
+    store.add_many([ImportRow(dt.date(2026, 1, 2), Decimal("1.00"), "food")])
+    assert store.rules() == [rule]
+    csv_path = tmp_path / "in.csv"
+    csv_path.write_text(
+        "date,amount,category\n2026-01-03,2.00,food\n", encoding="utf-8"
+    )
+    store.import_csv(csv_path)
+    assert store.rules() == [rule]
+    store.remove(1)
+    assert store.rules() == [rule]
+    assert len(store.load()) == 2
+
+
+def test_remove_rule_keeps_expenses(store: ExpenseStore) -> None:
+    store.add(date=dt.date(2026, 1, 1), amount=Decimal("5"), category="food")
+    _add_rule(store)
+    removed = store.remove_rule(1)
+    assert removed.category == "rent"
+    assert len(store.load()) == 1
+
+
+def test_remove_unknown_rule(store: ExpenseStore) -> None:
+    _add_rule(store)
+    before = store.path.read_text(encoding="utf-8")
+    with pytest.raises(RuleNotFoundError):
+        store.remove_rule(9)
+    assert store.path.read_text(encoding="utf-8") == before
+
+
+def test_add_rule_validation_writes_nothing(store: ExpenseStore) -> None:
+    with pytest.raises(ValidationError):
+        store.add_rule(
+            category="rent",
+            amount=Decimal("5"),
+            every="monthly",
+            start=dt.date(2026, 2, 1),
+            end=dt.date(2026, 1, 1),
+        )
+    assert not store.path.exists()
+
+
+def test_file_without_recurring_key_loads(store: ExpenseStore) -> None:
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.path.write_text(
+        json.dumps({"version": 1, "next_id": 1, "expenses": []}), encoding="utf-8"
+    )
+    assert store.rules() == []
+    assert _add_rule(store).id == 1
+
+
+_GOOD_RULE = {
+    "id": 2,
+    "category": "rent",
+    "amount": "900.00",
+    "every": "monthly",
+    "start": "2026-01-01",
+}
+
+
+@pytest.mark.parametrize(
+    ("recurring", "next_id"),
+    [
+        ({}, None),
+        ("x", None),
+        ([5], None),
+        ([{"id": 1}], None),
+        ([{**_GOOD_RULE, "every": "daily"}], None),
+        ([{**_GOOD_RULE, "end": "2025-01-01"}], None),
+        ([_GOOD_RULE, _GOOD_RULE], None),
+        ([_GOOD_RULE], 2),
+        ([_GOOD_RULE], "3"),
+        ([_GOOD_RULE], True),
+    ],
+)
+def test_malformed_recurring_is_corrupt(
+    store: ExpenseStore, recurring: object, next_id: object
+) -> None:
+    document: dict[str, object] = {
+        "version": 1,
+        "next_id": 1,
+        "expenses": [],
+        "recurring": recurring,
+    }
+    if next_id is not None:
+        document["recurring_next_id"] = next_id
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(CorruptStoreError):
+        store.rules()
+
+
+def test_missing_next_id_continues_after_highest_rule(store: ExpenseStore) -> None:
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.path.write_text(
+        json.dumps(
+            {"version": 1, "next_id": 1, "expenses": [], "recurring": [_GOOD_RULE]}
+        ),
+        encoding="utf-8",
+    )
+    assert _add_rule(store).id == 3

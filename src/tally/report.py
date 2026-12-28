@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Final, Literal
 
-from tally.models import Expense
+from tally.models import Expense, RecurringRule
 
 Align = Literal["l", "r"]
 
@@ -140,6 +140,42 @@ def render_expenses(expenses: Sequence[Expense]) -> str:
         ["ID", "Date", "Amount", "Category", "Note"],
         rows,
         ["r", "l", "r", "l", "l"],
+    )
+
+
+def describe_rule(rule: RecurringRule) -> str:
+    """One-line description of a recurring rule."""
+    text = (
+        f"#{rule.id}: {rule.category} {format_amount(rule.amount)} {rule.every} "
+        f"from {rule.start.isoformat()}"
+    )
+    if rule.end is not None:
+        text += f" to {rule.end.isoformat()}"
+    if rule.note:
+        text += f" ({rule.note})"
+    return text
+
+
+def render_rules(rules: Sequence[RecurringRule]) -> str:
+    """Render the recurring rules, or a fixed message when there are none."""
+    if not rules:
+        return "No recurring rules."
+    rows = [
+        [
+            str(r.id),
+            r.category,
+            format_amount(r.amount),
+            r.every,
+            r.start.isoformat(),
+            "" if r.end is None else r.end.isoformat(),
+            r.note,
+        ]
+        for r in rules
+    ]
+    return render_table(
+        ["ID", "Category", "Amount", "Every", "Start", "End", "Note"],
+        rows,
+        ["r", "l", "r", "l", "l", "l", "l"],
     )
 
 

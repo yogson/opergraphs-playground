@@ -1,4 +1,7 @@
-"""Command-line interface: ``tally add | list | remove | report | budget``."""
+"""Command-line interface.
+
+``tally add | list | remove | report | budget | recur``.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ from typing import Final
 
 from tally import __version__
 from tally.models import (
+    FREQUENCIES,
     ValidationError,
     normalise_category,
     parse_amount,
@@ -20,6 +24,7 @@ from tally.models import (
 )
 from tally.report import (
     build_report,
+    describe_rule,
     format_amount,
     over_budget_warning,
     render_budget_report,
@@ -27,6 +32,7 @@ from tally.report import (
     render_csv,
     render_expenses,
     render_json,
+    render_rules,
     render_text,
 )
 from tally.storage import (
@@ -196,6 +202,34 @@ def build_parser() -> argparse.ArgumentParser:
     )
     budget_report.set_defaults(handler=_cmd_budget_report)
 
+    recur = commands.add_parser("recur", help="manage recurring expense rules")
+    recur_commands = recur.add_subparsers(
+        dest="recur_command", metavar="ACTION", required=True
+    )
+    recur_add = recur_commands.add_parser("add", help="save a recurring rule")
+    recur_add.add_argument("category", type=_category_arg, help="category, e.g. rent")
+    recur_add.add_argument("amount", type=_amount_arg, help="amount, e.g. 900.00")
+    recur_add.add_argument(
+        "--every", required=True, choices=FREQUENCIES, help="monthly or weekly"
+    )
+    recur_add.add_argument(
+        "--start", required=True, type=_date_arg, help="first date, YYYY-MM-DD"
+    )
+    recur_add.add_argument(
+        "--end", type=_date_arg, help="last date, YYYY-MM-DD (default: none)"
+    )
+    recur_add.add_argument("--note", "-n", default="", help="free-text note")
+    recur_add.set_defaults(handler=_cmd_recur_add)
+    recur_list = recur_commands.add_parser("list", help="list recurring rules")
+    recur_list.set_defaults(handler=_cmd_recur_list)
+    recur_remove = recur_commands.add_parser(
+        "remove", help="delete a rule by id (created expenses are kept)"
+    )
+    recur_remove.add_argument(
+        "id", type=_positive_int, help="id shown by 'tally recur list'"
+    )
+    recur_remove.set_defaults(handler=_cmd_recur_remove)
+
     return parser
 
 
@@ -276,6 +310,26 @@ def _cmd_budget_list(store: ExpenseStore, args: argparse.Namespace) -> str:
 
 def _cmd_budget_report(store: ExpenseStore, args: argparse.Namespace) -> str:
     return _budget_report(store, args.month)
+
+
+def _cmd_recur_add(store: ExpenseStore, args: argparse.Namespace) -> str:
+    rule = store.add_rule(
+        category=args.category,
+        amount=args.amount,
+        every=args.every,
+        start=args.start,
+        end=args.end,
+        note=args.note,
+    )
+    return "Added rule " + describe_rule(rule)
+
+
+def _cmd_recur_list(store: ExpenseStore, args: argparse.Namespace) -> str:
+    return render_rules(store.rules())
+
+
+def _cmd_recur_remove(store: ExpenseStore, args: argparse.Namespace) -> str:
+    return "Removed rule " + describe_rule(store.remove_rule(args.id))
 
 
 # -- entry points ---------------------------------------------------------------

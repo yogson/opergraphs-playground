@@ -8,6 +8,13 @@ An optional top-level ``"budgets"`` object maps a category to its monthly
 budget as a two-decimal string (``{"food": "250.00"}``). It is left out of the
 file while no budget is set, and every write keeps the budgets that are there.
 
+An optional top-level ``"recurring"`` list holds the recurring-expense rules
+(see ``RecurringRule.to_dict``). It is left out of the file while no rule
+exists. An optional ``"recurring_next_id"`` integer remembers the next rule id
+once a rule has been added, so rule ids are never reused even after the last
+rule is removed; it is left out of the file until then. Every write keeps the
+rules that are there.
+
 Writes are atomic: the new document is written to a temporary file in the same
 directory, flushed to disk and moved over the old file with ``os.replace``, so
 a crash never leaves a half-written database behind. Ids are never reused,
@@ -32,6 +39,7 @@ from tally.models import (
     IMPORT_HEADER_WITH_NOTE,
     Expense,
     ImportRow,
+    RecurringRule,
     ValidationError,
     normalise_amount,
     normalise_category,
@@ -53,6 +61,10 @@ class CorruptStoreError(StorageError):
 
 class ExpenseNotFoundError(StorageError):
     """No expense has the requested id."""
+
+
+class RuleNotFoundError(StorageError):
+    """No recurring rule has the requested id."""
 
 
 def default_db_path(env: Mapping[str, str] | None = None) -> Path:
@@ -108,6 +120,8 @@ class _Snapshot:
     next_id: int
     expenses: tuple[Expense, ...]
     budgets: Mapping[str, Decimal]
+    rules: tuple[RecurringRule, ...] = ()
+    next_rule_id: int = 1
 
 
 class ExpenseStore:
@@ -149,6 +163,10 @@ class ExpenseStore:
     def budgets(self) -> dict[str, Decimal]:
         """Return the monthly budgets sorted by category (empty if none)."""
         return dict(sorted(self._read().budgets.items()))
+
+    def rules(self) -> list[RecurringRule]:
+        """Return the recurring rules in id order (empty if none)."""
+        return list(self._read().rules)
 
     # -- writing ---------------------------------------------------------
 
@@ -246,13 +264,55 @@ class ExpenseStore:
         )
         return name, cents
 
+    def add_rule(
+        self,
+        *,
+        category: str,
+        amount: Decimal,
+        every: str,
+        start: dt.date,
+        end: dt.date | None = None,
+        note: str = "",
+    ) -> RecurringRule:
+        """Validate and save a recurring rule, returning it with its new id."""
+        snapshot = self._read()
+        rule = RecurringRule(
+            id=snapshot.next_rule_id,
+            category=category,
+            amount=amount,
+            every=every,
+            start=start,
+            end=end,
+            note=note,
+        )
+        self._write(
+            snapshot,
+            snapshot.next_id,
+            snapshot.expenses,
+            rules=[*snapshot.rules, rule],
+            next_rule_id=snapshot.next_rule_id + 1,
+        )
+        return rule
+
+    def remove_rule(self, rule_id: int) -> RecurringRule:
+        """Delete one rule (expenses are not touched) and return it."""
+        snapshot = self._read()
+        removed = next((r for r in snapshot.rules if r.id == rule_id), None)
+        if removed is None:
+            raise RuleNotFoundError(f"no recurring rule with id {rule_id}")
+        kept = [r for r in snapshot.rules if r.id != rule_id]
+        self._write(snapshot, snapshot.next_id, snapshot.expenses, rules=kept)
+        return removed
+
     # -- internals -------------------------------------------------------
 
     def _read(self) -> _Snapshot:
         try:
             text = self._path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return _Snapshot(next_id=1, expenses=(), budgets={})
+            return _Snapshot(
+                next_id=1, expenses=(), budgets={}, rules=(), next_rule_id=1
+            )
         except UnicodeDecodeError as exc:
             raise self._corrupt("file is not valid UTF-8") from exc
         except OSError as exc:
@@ -294,7 +354,45 @@ class ExpenseStore:
         if next_id <= highest:
             raise self._corrupt(f"'next_id' {next_id} is not above the highest id")
         budgets = self._decode_budgets(document.get("budgets", {}))
-        return _Snapshot(next_id=next_id, expenses=tuple(expenses), budgets=budgets)
+        rules, next_rule_id = self._decode_rules(
+            document.get("recurring", []), document.get("recurring_next_id")
+        )
+        return _Snapshot(
+            next_id=next_id,
+            expenses=tuple(expenses),
+            budgets=budgets,
+            rules=rules,
+            next_rule_id=next_rule_id,
+        )
+
+    def _decode_rules(
+        self, raw: object, raw_next_id: object
+    ) -> tuple[tuple[RecurringRule, ...], int]:
+        if not isinstance(raw, list):
+            raise self._corrupt("'recurring' must be a list")
+        rules: list[RecurringRule] = []
+        seen: set[int] = set()
+        for position, item in enumerate(raw, start=1):
+            if not isinstance(item, dict):
+                raise self._corrupt(f"recurring entry {position} is not an object")
+            try:
+                rule = RecurringRule.from_dict(item)
+            except ValidationError as exc:
+                raise self._corrupt(f"recurring entry {position}: {exc}") from exc
+            if rule.id in seen:
+                raise self._corrupt(f"duplicate recurring id {rule.id}")
+            seen.add(rule.id)
+            rules.append(rule)
+        highest = max(seen, default=0)
+        if raw_next_id is None:
+            return tuple(rules), highest + 1
+        if isinstance(raw_next_id, bool) or not isinstance(raw_next_id, int):
+            raise self._corrupt("'recurring_next_id' must be an integer")
+        if raw_next_id <= highest:
+            raise self._corrupt(
+                f"'recurring_next_id' {raw_next_id} is not above the highest rule id"
+            )
+        return tuple(rules), raw_next_id
 
     def _decode_budgets(self, raw: object) -> dict[str, Decimal]:
         if not isinstance(raw, dict):
@@ -321,6 +419,8 @@ class ExpenseStore:
         expenses: Iterable[Expense],
         *,
         budgets: Mapping[str, Decimal] | None = None,
+        rules: Sequence[RecurringRule] | None = None,
+        next_rule_id: int | None = None,
     ) -> None:
         payload: dict[str, object] = {
             "version": SCHEMA_VERSION,
@@ -332,6 +432,12 @@ class ExpenseStore:
             payload["budgets"] = {
                 name: str(amount) for name, amount in sorted(kept.items())
             }
+        kept_rules = snapshot.rules if rules is None else rules
+        if kept_rules:
+            payload["recurring"] = [rule.to_dict() for rule in kept_rules]
+        rule_counter = snapshot.next_rule_id if next_rule_id is None else next_rule_id
+        if rule_counter > 1:
+            payload["recurring_next_id"] = rule_counter
         try:
             _atomic_write_json(self._path, payload)
         except OSError as exc:
