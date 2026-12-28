@@ -116,3 +116,16 @@ def test_render_expenses() -> None:
     lines = render_expenses([make_expense(12, note="hi")]).splitlines()
     assert lines[0].split() == ["ID", "Date", "Amount", "Category", "Note"]
     assert lines[2].split() == ["12", "2026-01-10", "10.00", "food", "hi"]
+
+
+def test_render_budgets() -> None:
+    from decimal import Decimal
+
+    from tally.report import render_budgets
+
+    assert render_budgets({}) == "No budgets set."
+    text = render_budgets({"rent": Decimal("900.00"), "food": Decimal("5")})
+    assert [line.split() for line in text.splitlines()[2:]] == [
+        ["food", "5.00"],
+        ["rent", "900.00"],
+    ]

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Final, Literal
@@ -121,6 +121,14 @@ def render_expenses(expenses: Sequence[Expense]) -> str:
         rows,
         ["r", "l", "r", "l", "l"],
     )
+
+
+def render_budgets(budgets: Mapping[str, Decimal]) -> str:
+    """Render monthly budgets sorted by category, or a message when none are set."""
+    if not budgets:
+        return "No budgets set."
+    rows = [[name, format_amount(budgets[name])] for name in sorted(budgets)]
+    return render_table(["Category", "Monthly budget"], rows, ["l", "r"])
 
 
 def render_text(report: Report, *, month: str | None = None) -> str:

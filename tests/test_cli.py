@@ -162,3 +162,98 @@ def test_module_entry_point_in_a_subprocess(tmp_path: Path) -> None:
         [*base, "--version"], capture_output=True, text=True, check=False
     )
     assert version.stdout.startswith("tally ")
+
+
+# -- budget ------------------------------------------------------------------------
+
+
+def test_budget_set_and_list(capsys: pytest.CaptureFixture[str], db_path: Path) -> None:
+    db = str(db_path)
+    code, out, _ = run(capsys, "--db", db, "budget", "set", "Rent", "900")
+    assert code == 0
+    assert out.strip() == "Set budget rent 900.00"
+    run(capsys, "--db", db, "budget", "set", "food", "1234.5")
+    code, out, _ = run(capsys, "--db", db, "budget", "list")
+    assert code == 0
+    rows = [line.split() for line in out.splitlines()]
+    assert rows[2:] == [["food", "1,234.50"], ["rent", "900.00"]]
+
+
+def test_budget_set_overwrites(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, "budget", "set", "food", "10")
+    run(capsys, "--db", db, "budget", "set", "FOOD", "20")
+    _, out, _ = run(capsys, "--db", db, "budget", "list")
+    assert [line.split() for line in out.splitlines()[2:]] == [["food", "20.00"]]
+
+
+def test_budget_list_empty(capsys: pytest.CaptureFixture[str], db_path: Path) -> None:
+    code, out, _ = run(capsys, "--db", str(db_path), "budget", "list")
+    assert code == 0
+    assert out.strip() == "No budgets set."
+
+
+@pytest.mark.parametrize("amount", ["0", "-5", "abc", "1.234"])
+def test_budget_set_rejects_bad_amount(
+    capsys: pytest.CaptureFixture[str], db_path: Path, amount: str
+) -> None:
+    argv = ["--db", str(db_path), "budget", "set", "food", amount]
+    try:
+        code = main(argv)
+    except SystemExit as exc:
+        code = int(exc.code or 0)
+    capsys.readouterr()
+    assert code in (1, 2)
+    assert not db_path.exists()
+
+
+def test_budget_set_rejects_bad_category(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--db", str(db_path), "budget", "set", "!!", "5"])
+    assert exc.value.code == 2
+    assert not db_path.exists()
+
+
+def test_budget_requires_action() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["budget"])
+    assert exc.value.code == 2
+
+
+def test_budgets_survive_add_and_remove_via_cli(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, "budget", "set", "food", "50")
+    run(capsys, "--db", db, "add", "5", "food", "-d", "2026-03-01")
+    run(capsys, "--db", db, "remove", "1")
+    _, out, _ = run(capsys, "--db", db, "budget", "list")
+    assert [line.split() for line in out.splitlines()[2:]] == [["food", "50.00"]]
+
+
+def test_corrupt_budgets_reported(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db_path.parent.mkdir(parents=True)
+    db_path.write_text(
+        '{"version": 1, "next_id": 1, "expenses": [], "budgets": []}',
+        encoding="utf-8",
+    )
+    code, out, err = run(capsys, "--db", str(db_path), "budget", "list")
+    assert code == 1
+    assert out == ""
+    assert err.startswith("tally: error: corrupt database")
+
+
+def test_v1_file_without_budgets_loads(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db_path.parent.mkdir(parents=True)
+    db_path.write_text('{"version": 1, "next_id": 1, "expenses": []}', encoding="utf-8")
+    code, out, _ = run(capsys, "--db", str(db_path), "budget", "list")
+    assert code == 0
+    assert out.strip() == "No budgets set."
