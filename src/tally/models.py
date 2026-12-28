@@ -24,6 +24,8 @@ _MONTH_RE: Final = re.compile(r"(\d{4})-(\d{2})")
 
 _REQUIRED_KEYS: Final = ("id", "date", "amount", "category")
 
+FREQUENCIES: Final = ("monthly", "weekly")
+
 IMPORT_HEADER: Final = ("date", "amount", "category")
 IMPORT_HEADER_WITH_NOTE: Final = ("date", "amount", "category", "note")
 
@@ -183,6 +185,108 @@ class Expense:
             date=parse_date(raw_date),
             amount=parse_amount(raw_amount),
             category=category,
+            note=note,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RecurringRule:
+    """One recurring-expense rule.
+
+    The constructor validates its input with the same rules as ``Expense`` and
+    normalises ``amount`` to two decimals, ``category`` to lower case and
+    ``note`` to a trimmed single line. ``end`` is optional and may not be
+    before ``start``.
+    """
+
+    id: int
+    category: str
+    amount: Decimal
+    every: str
+    start: dt.date
+    end: dt.date | None = None
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        if isinstance(self.id, bool) or not isinstance(self.id, int):
+            raise ValidationError("id must be an integer")
+        if self.id < 1:
+            raise ValidationError("id must be a positive integer")
+        if not isinstance(self.category, str):
+            raise ValidationError("category must be a string")
+        if not isinstance(self.amount, Decimal):
+            raise ValidationError("amount must be a Decimal")
+        if self.every not in FREQUENCIES:
+            raise ValidationError(
+                f"invalid frequency {self.every!r}: expected one of "
+                f"{', '.join(FREQUENCIES)}"
+            )
+        if isinstance(self.start, dt.datetime) or not isinstance(self.start, dt.date):
+            raise ValidationError("start must be a datetime.date")
+        if self.end is not None and (
+            isinstance(self.end, dt.datetime) or not isinstance(self.end, dt.date)
+        ):
+            raise ValidationError("end must be a datetime.date")
+        if not isinstance(self.note, str):
+            raise ValidationError("note must be a string")
+        if self.end is not None and self.end < self.start:
+            raise ValidationError(
+                f"end date {self.end.isoformat()} is before "
+                f"start date {self.start.isoformat()}"
+            )
+        object.__setattr__(self, "amount", normalise_amount(self.amount))
+        object.__setattr__(self, "category", normalise_category(self.category))
+        object.__setattr__(self, "note", _normalise_note(self.note))
+
+    def to_dict(self) -> dict[str, str | int]:
+        """Serialise to JSON-compatible primitives (``end`` only if set)."""
+        data: dict[str, str | int] = {
+            "id": self.id,
+            "category": self.category,
+            "amount": str(self.amount),
+            "every": self.every,
+            "start": self.start.isoformat(),
+        }
+        if self.end is not None:
+            data["end"] = self.end.isoformat()
+        data["note"] = self.note
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> RecurringRule:
+        """Build a rule from ``to_dict`` output, validating every field."""
+        required = ("id", "category", "amount", "every", "start")
+        missing = [key for key in required if key not in data]
+        if missing:
+            raise ValidationError(f"missing field(s): {', '.join(missing)}")
+        rule_id = data["id"]
+        category = data["category"]
+        raw_amount = data["amount"]
+        every = data["every"]
+        raw_start = data["start"]
+        raw_end = data.get("end")
+        note = data.get("note", "")
+        if isinstance(rule_id, bool) or not isinstance(rule_id, int):
+            raise ValidationError("id must be an integer")
+        if not isinstance(category, str):
+            raise ValidationError("category must be a string")
+        if not isinstance(raw_amount, str):
+            raise ValidationError("amount must be stored as a string")
+        if not isinstance(every, str):
+            raise ValidationError("every must be a string")
+        if not isinstance(raw_start, str):
+            raise ValidationError("start must be a string")
+        if raw_end is not None and not isinstance(raw_end, str):
+            raise ValidationError("end must be a string")
+        if not isinstance(note, str):
+            raise ValidationError("note must be a string")
+        return cls(
+            id=rule_id,
+            category=category,
+            amount=parse_amount(raw_amount),
+            every=every,
+            start=parse_date(raw_start),
+            end=None if raw_end is None else parse_date(raw_end),
             note=note,
         )
 

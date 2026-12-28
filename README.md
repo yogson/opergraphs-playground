@@ -30,6 +30,9 @@ tally report --budgets                                  # budget vs spent, curre
 tally report --budgets --month 2026-02
 tally budget report                                     # same as report --budgets
 tally budget report --month 2026-02
+tally recur add rent 900 --every monthly --start 2026-01-01 [--end DATE] [--note TEXT]
+tally recur list
+tally recur remove 1
 tally import expenses.csv                               # add many expenses from a CSV file
 ```
 
@@ -46,6 +49,9 @@ tally import expenses.csv                               # add many expenses from
 | `budget set CATEGORY AMOUNT` | Set the monthly budget of a category (overwrites the old one). Stored in the optional `budgets` object of the JSON file. |
 | `budget list` | Show the budgets sorted by category. |
 | `budget report [--month YYYY-MM]` | Alias of `report --budgets [--month YYYY-MM]`: identical output and exit code (default month: current). An invalid month is a usage error (exit `2`). |
+| `recur add CATEGORY AMOUNT --every monthly\|weekly --start DATE [--end DATE] [--note TEXT]` | Save a recurring rule in the optional `recurring` list of the JSON file and print it with its id. Same validation as `add`; `--end` before `--start` is an error (exit `1`). Rule ids are never reused (tracked by the optional `recurring_next_id`). Creating expenses from rules is not part of this command. |
+| `recur list` | Show every rule (id, category, amount, frequency, start, end, note), or `No recurring rules.`. |
+| `recur remove ID` | Delete only the rule; expenses are not touched. An unknown id is an error (exit `1`). |
 | `import PATH` | Add every row of a UTF-8 CSV file (header `date,amount,category[,note]`) as an expense, all or nothing (see below). |
 
 ### JSON report

@@ -11,6 +11,7 @@ from tally.models import (
     MAX_NOTE_LENGTH,
     Expense,
     ImportRow,
+    RecurringRule,
     ValidationError,
     normalise_category,
     parse_amount,
@@ -157,3 +158,124 @@ def test_parse_import_row_without_note_column() -> None:
 def test_parse_import_row_rejects_bad_rows(cells: list[str], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         parse_import_row(cells, ("date", "amount", "category", "note"))
+
+
+# -- recurring rules -----------------------------------------------------------
+
+
+def _rule(**overrides: object) -> RecurringRule:
+    fields: dict[str, object] = {
+        "id": 1,
+        "category": " Rent ",
+        "amount": Decimal("900"),
+        "every": "monthly",
+        "start": dt.date(2026, 1, 31),
+        "end": None,
+        "note": "  flat ",
+    }
+    fields.update(overrides)
+    return RecurringRule(**fields)  # type: ignore[arg-type]
+
+
+def test_rule_normalises_and_round_trips() -> None:
+    rule = _rule(end=dt.date(2026, 12, 31))
+    assert (rule.category, rule.amount, rule.note) == (
+        "rent",
+        Decimal("900.00"),
+        "flat",
+    )
+    assert rule.to_dict() == {
+        "id": 1,
+        "category": "rent",
+        "amount": "900.00",
+        "every": "monthly",
+        "start": "2026-01-31",
+        "end": "2026-12-31",
+        "note": "flat",
+    }
+    assert RecurringRule.from_dict(rule.to_dict()) == rule
+
+
+def test_rule_without_end_omits_it_and_end_may_equal_start() -> None:
+    assert "end" not in _rule().to_dict()
+    assert _rule(end=dt.date(2026, 1, 31)).end == dt.date(2026, 1, 31)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"id": 0},
+        {"id": True},
+        {"category": 5},
+        {"category": "!!"},
+        {"amount": 5},
+        {"amount": Decimal("0")},
+        {"amount": Decimal("1.234")},
+        {"every": "daily"},
+        {"start": "2026-01-01"},
+        {"start": dt.datetime(2026, 1, 1)},
+        {"end": "2026-01-01"},
+        {"end": dt.date(2026, 1, 30)},
+        {"note": 5},
+        {"note": "a\nb"},
+    ],
+)
+def test_rule_rejects_bad_fields(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        _rule(**overrides)
+
+
+def test_rule_end_before_start_message() -> None:
+    with pytest.raises(ValidationError, match="before start date"):
+        _rule(end=dt.date(2026, 1, 1))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {
+            "id": "1",
+            "category": "a",
+            "amount": "1.00",
+            "every": "weekly",
+            "start": "2026-01-01",
+        },
+        {
+            "id": 1,
+            "category": 1,
+            "amount": "1.00",
+            "every": "weekly",
+            "start": "2026-01-01",
+        },
+        {
+            "id": 1,
+            "category": "a",
+            "amount": 1,
+            "every": "weekly",
+            "start": "2026-01-01",
+        },
+        {"id": 1, "category": "a", "amount": "1.00", "every": 1, "start": "2026-01-01"},
+        {"id": 1, "category": "a", "amount": "1.00", "every": "weekly", "start": 1},
+        {
+            "id": 1,
+            "category": "a",
+            "amount": "1.00",
+            "every": "weekly",
+            "start": "2026-01-01",
+            "end": 1,
+        },
+        {
+            "id": 1,
+            "category": "a",
+            "amount": "1.00",
+            "every": "weekly",
+            "start": "2026-01-01",
+            "note": 1,
+        },
+        {"id": 1, "category": "a", "amount": "1.00", "every": "weekly", "start": "bad"},
+    ],
+)
+def test_rule_from_dict_rejects_malformed(data: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        RecurringRule.from_dict(data)

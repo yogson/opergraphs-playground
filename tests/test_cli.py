@@ -851,3 +851,199 @@ def test_import_does_not_warn(
     src.write_text("date,amount,category,note\n2026-03-01,50,food,\n")
     code, _, err = run(capsys, "--db", db, "import", str(src))
     assert (code, err) == (0, "")
+
+
+# -- recurring rules -------------------------------------------------------------
+
+
+def test_recur_add_list_remove(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    code, out, err = run(
+        capsys, "--db", db, "recur", "add", "Rent", "900", "--every", "monthly",
+        "--start", "2026-01-31", "--note", "flat",
+    )  # fmt: skip
+    assert (code, err) == (0, "")
+    assert out == "Added rule #1: rent 900.00 monthly from 2026-01-31 (flat)\n"
+    code, out, _ = run(
+        capsys, "--db", db, "recur", "add", "gym", "12.5", "--every", "weekly",
+        "--start", "2026-02-01", "--end", "2026-03-01",
+    )  # fmt: skip
+    assert code == 0
+    assert out == "Added rule #2: gym 12.50 weekly from 2026-02-01 to 2026-03-01\n"
+    code, out, _ = run(capsys, "--db", db, "recur", "list")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[0].split() == [
+        "ID",
+        "Category",
+        "Amount",
+        "Every",
+        "Start",
+        "End",
+        "Note",
+    ]
+    assert lines[2].split() == ["1", "rent", "900.00", "monthly", "2026-01-31", "flat"]
+    assert lines[3].split() == [
+        "2", "gym", "12.50", "weekly", "2026-02-01", "2026-03-01",
+    ]  # fmt: skip
+    code, out, _ = run(capsys, "--db", db, "recur", "remove", "1")
+    assert code == 0
+    assert out == "Removed rule #1: rent 900.00 monthly from 2026-01-31 (flat)\n"
+    code, out, _ = run(capsys, "--db", db, "recur", "list")
+    assert "rent" not in out
+    assert "gym" in out
+
+
+def test_recur_list_empty(capsys: pytest.CaptureFixture[str], db_path: Path) -> None:
+    assert run(capsys, "--db", str(db_path), "recur", "list") == (
+        0,
+        "No recurring rules.\n",
+        "",
+    )
+
+
+def test_recur_remove_keeps_expenses(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, "add", "5", "food", "--date", "2026-01-01")
+    run(
+        capsys,
+        "--db",
+        db,
+        "recur",
+        "add",
+        "rent",
+        "9",
+        "--every",
+        "weekly",
+        "--start",
+        "2026-01-01",
+    )
+    _, before, _ = run(capsys, "--db", db, "list")
+    assert run(capsys, "--db", db, "recur", "remove", "1")[0] == 0
+    assert run(capsys, "--db", db, "list")[1] == before
+    assert "recurring" not in json.loads(db_path.read_text(encoding="utf-8"))
+
+
+def test_recur_remove_unknown_id(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    code, out, err = run(capsys, "--db", str(db_path), "recur", "remove", "4")
+    assert (code, out) == (1, "")
+    assert err.startswith("tally: error: ")
+
+
+def test_recur_add_end_before_start_exits_1(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    code, out, err = run(
+        capsys, "--db", str(db_path), "recur", "add", "rent", "9", "--every",
+        "monthly", "--start", "2026-02-01", "--end", "2026-01-01",
+    )  # fmt: skip
+    assert (code, out) == (1, "")
+    assert err.startswith("tally: error: ")
+    assert not db_path.exists()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["add", "rent", "9", "--every", "daily", "--start", "2026-01-01"],
+        ["add", "rent", "9", "--start", "2026-01-01"],
+        ["add", "rent", "9", "--every", "monthly"],
+        ["add", "rent", "abc", "--every", "monthly", "--start", "2026-01-01"],
+        ["add", "rent", "9", "--every", "monthly", "--start", "2026-13-01"],
+        [
+            "add",
+            "rent",
+            "9",
+            "--every",
+            "monthly",
+            "--start",
+            "2026-01-01",
+            "--end",
+            "x",
+        ],
+        ["add", "!!", "9", "--every", "monthly", "--start", "2026-01-01"],
+        ["remove", "0"],
+        ["remove", "x"],
+        [],
+    ],
+)
+def test_recur_usage_errors_exit_2(
+    capsys: pytest.CaptureFixture[str], db_path: Path, argv: list[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--db", str(db_path), "recur", *argv])
+    assert exc.value.code == 2
+    assert not db_path.exists()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [["--note", "x" * 201], ["--note", "a\nb"]],
+)
+def test_recur_add_bad_note_exits_1(
+    capsys: pytest.CaptureFixture[str], db_path: Path, extra: list[str]
+) -> None:
+    code, _, err = run(
+        capsys, "--db", str(db_path), "recur", "add", "rent", "9", "--every",
+        "monthly", "--start", "2026-01-01", *extra,
+    )  # fmt: skip
+    assert code == 1
+    assert err.startswith("tally: error: ")
+
+
+def test_recur_amount_with_three_decimals_exits_1(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    code, _, err = run(
+        capsys, "--db", str(db_path), "recur", "add", "rent", "9.999", "--every",
+        "monthly", "--start", "2026-01-01",
+    )  # fmt: skip
+    assert code == 1
+    assert "tally: error:" in err
+
+
+def test_recur_corrupt_entry_is_reported(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db_path.parent.mkdir(parents=True)
+    db_path.write_text(
+        json.dumps(
+            {"version": 1, "next_id": 1, "expenses": [], "recurring": [{"id": 1}]}
+        ),
+        encoding="utf-8",
+    )
+    code, _, err = run(capsys, "--db", str(db_path), "recur", "list")
+    assert code == 1
+    assert "corrupt database" in err
+
+
+def test_rules_survive_budget_set_and_import_via_cli(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path
+) -> None:
+    db = str(db_path)
+    run(
+        capsys,
+        "--db",
+        db,
+        "recur",
+        "add",
+        "rent",
+        "9",
+        "--every",
+        "weekly",
+        "--start",
+        "2026-01-01",
+    )
+    run(capsys, "--db", db, "budget", "set", "food", "50")
+    csv_file = tmp_path / "in.csv"
+    csv_file.write_text(
+        "date,amount,category\n2026-01-03,2.00,food\n", encoding="utf-8"
+    )
+    assert run(capsys, "--db", db, "import", str(csv_file))[0] == 0
+    assert "rent" in run(capsys, "--db", db, "recur", "list")[1]
