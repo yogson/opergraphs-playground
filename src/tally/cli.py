@@ -17,10 +17,19 @@ from tally.models import (
     parse_date,
     parse_month,
 )
-from tally.report import build_report, format_amount, render_expenses, render_text
+from tally.report import (
+    build_report,
+    format_amount,
+    render_csv,
+    render_expenses,
+    render_json,
+    render_text,
+)
 from tally.storage import DB_ENV_VAR, ExpenseStore, StorageError, resolve_db_path
 
 PROG: Final = "tally"
+
+REPORT_FORMATS: Final = ("text", "json", "csv")
 
 Handler = Callable[[ExpenseStore, argparse.Namespace], str]
 
@@ -112,6 +121,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     report = commands.add_parser("report", help="totals by category and month")
     report.add_argument("--month", "-m", type=_month_arg, help="only this YYYY-MM")
+    report.add_argument(
+        "--format",
+        "-f",
+        choices=REPORT_FORMATS,
+        default="text",
+        help="output format (default: text)",
+    )
     report.set_defaults(handler=_cmd_report)
 
     return parser
@@ -150,6 +166,10 @@ def _cmd_remove(store: ExpenseStore, args: argparse.Namespace) -> str:
 
 def _cmd_report(store: ExpenseStore, args: argparse.Namespace) -> str:
     report = build_report(store.load(), month=args.month)
+    if args.format == "json":
+        return render_json(report)
+    if args.format == "csv":
+        return render_csv(report)
     return render_text(report, month=args.month)
 
 

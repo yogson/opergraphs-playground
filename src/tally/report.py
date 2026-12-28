@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -148,3 +151,44 @@ def render_text(report: Report, *, month: str | None = None) -> str:
             render_table(["Month", "Total"], month_rows, ["l", "r"]),
         ]
     )
+
+
+def plain_amount(amount: Decimal) -> str:
+    """Format money for machine output: two decimals, no thousands separators."""
+    return f"{amount:.2f}"
+
+
+def render_json(report: Report) -> str:
+    """Render the report as one JSON object; amounts are strings, never floats."""
+    document = {
+        "count": report.count,
+        "total": plain_amount(report.total),
+        "by_category": [
+            {
+                "category": name,
+                "total": plain_amount(total),
+                "share": str(report.share(total)),
+            }
+            for name, total in report.by_category
+        ],
+        "by_month": [
+            {"month": name, "total": plain_amount(total)}
+            for name, total in report.by_month
+        ],
+    }
+    return json.dumps(document, indent=2)
+
+
+def render_csv(report: Report) -> str:
+    """Render the report as one CSV table: a header, then category and month rows.
+
+    Month rows leave ``share`` empty. There is no grand-total row.
+    """
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(["section", "name", "total", "share"])
+    for name, total in report.by_category:
+        writer.writerow(["category", name, plain_amount(total), report.share(total)])
+    for name, total in report.by_month:
+        writer.writerow(["month", name, plain_amount(total), ""])
+    return buffer.getvalue().removesuffix("\n")

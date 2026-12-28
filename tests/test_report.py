@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import csv
+import io
+import json
 from decimal import Decimal
 
 import pytest
@@ -7,7 +10,9 @@ import pytest
 from tally.report import (
     build_report,
     format_amount,
+    render_csv,
     render_expenses,
+    render_json,
     render_table,
     render_text,
     totals_by_category,
@@ -116,3 +121,55 @@ def test_render_expenses() -> None:
     lines = render_expenses([make_expense(12, note="hi")]).splitlines()
     assert lines[0].split() == ["ID", "Date", "Amount", "Category", "Note"]
     assert lines[2].split() == ["12", "2026-01-10", "10.00", "food", "hi"]
+
+
+def test_render_json_mirrors_report() -> None:
+    data = json.loads(render_json(build_report(SAMPLE)))
+    assert data == {
+        "count": 4,
+        "total": "35.36",
+        "by_category": [
+            {"category": "rent", "total": "20.20", "share": "57.1"},
+            {"category": "food", "total": "15.15", "share": "42.8"},
+            {"category": "fun", "total": "0.01", "share": "0.0"},
+        ],
+        "by_month": [
+            {"month": "2026-01", "total": "30.30"},
+            {"month": "2026-02", "total": "5.06"},
+        ],
+    }
+
+
+def test_render_json_has_no_thousands_separators_or_floats() -> None:
+    report = build_report([make_expense(1, amount="1234.50")])
+    text = render_json(report)
+    data = json.loads(text, parse_float=lambda s: pytest.fail("float in JSON"))
+    assert data["total"] == "1234.50"
+    assert data["by_category"][0]["share"] == "100.0"
+
+
+def test_render_json_empty() -> None:
+    assert json.loads(render_json(build_report([]))) == {
+        "count": 0,
+        "total": "0.00",
+        "by_category": [],
+        "by_month": [],
+    }
+
+
+def test_render_csv_rows() -> None:
+    rows = list(csv.reader(io.StringIO(render_csv(build_report(SAMPLE)))))
+    assert rows == [
+        ["section", "name", "total", "share"],
+        ["category", "rent", "20.20", "57.1"],
+        ["category", "food", "15.15", "42.8"],
+        ["category", "fun", "0.01", "0.0"],
+        ["month", "2026-01", "30.30", ""],
+        ["month", "2026-02", "5.06", ""],
+    ]
+
+
+def test_render_csv_single_category_and_empty() -> None:
+    report = build_report([make_expense(1, amount="1234.50", category="eating out")])
+    assert render_csv(report).splitlines()[1] == "category,eating out,1234.50,100.0"
+    assert render_csv(build_report([])) == "section,name,total,share"

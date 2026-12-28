@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -89,6 +90,98 @@ def test_report_on_empty_database(
 ) -> None:
     code, out, _ = run(capsys, "--db", str(db_path), "report")
     assert (code, out.strip()) == (0, "No expenses to report.")
+
+
+def _seed(capsys: pytest.CaptureFixture[str], db: str) -> None:
+    run(capsys, "--db", db, "add", "10", "food", "-d", "2026-01-05")
+    run(capsys, "--db", db, "add", "1230.50", "rent", "-d", "2026-02-05")
+
+
+def test_report_format_text_is_the_default(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    _, default, _ = run(capsys, "--db", db, "report")
+    _, text, _ = run(capsys, "--db", db, "report", "--format", "text")
+    assert default == text
+    _, default_m, _ = run(capsys, "--db", db, "report", "-m", "2026-01")
+    _, text_m, _ = run(
+        capsys, "--db", db, "report", "-m", "2026-01", "--format", "text"
+    )
+    assert default_m == text_m
+
+
+def test_report_format_json(capsys: pytest.CaptureFixture[str], db_path: Path) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    code, out, _ = run(capsys, "--db", db, "report", "--format", "json")
+    assert code == 0
+    data = json.loads(out)
+    assert data["count"] == 2
+    assert data["total"] == "1240.50"
+    assert [c["category"] for c in data["by_category"]] == ["rent", "food"]
+    assert data["by_category"][0] == {
+        "category": "rent",
+        "total": "1230.50",
+        "share": "99.2",
+    }
+    _, out, _ = run(capsys, "--db", db, "report", "--format", "json", "-m", "2026-01")
+    data = json.loads(out)
+    assert (data["count"], data["total"]) == (1, "10.00")
+    assert data["by_month"] == [{"month": "2026-01", "total": "10.00"}]
+
+
+def test_report_format_csv(capsys: pytest.CaptureFixture[str], db_path: Path) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    code, out, _ = run(capsys, "--db", db, "report", "--format", "csv")
+    assert code == 0
+    assert out.splitlines() == [
+        "section,name,total,share",
+        "category,rent,1230.50,99.2",
+        "category,food,10.00,0.8",
+        "month,2026-01,10.00,",
+        "month,2026-02,1230.50,",
+    ]
+    _, out, _ = run(capsys, "--db", db, "report", "--format", "csv", "-m", "2026-01")
+    assert out.splitlines() == [
+        "section,name,total,share",
+        "category,food,10.00,100.0",
+        "month,2026-01,10.00,",
+    ]
+
+
+def test_report_json_and_csv_when_nothing_to_report(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    code, out, _ = run(capsys, "--db", db, "report", "--format", "json")
+    assert code == 0
+    assert json.loads(out) == {
+        "count": 0,
+        "total": "0.00",
+        "by_category": [],
+        "by_month": [],
+    }
+    code, out, _ = run(capsys, "--db", db, "report", "--format", "csv")
+    assert (code, out.splitlines()) == (0, ["section,name,total,share"])
+    _seed(capsys, db)
+    code, out, _ = run(
+        capsys, "--db", db, "report", "--format", "json", "-m", "2030-01"
+    )
+    assert (code, json.loads(out)["count"]) == (0, 0)
+    code, out, _ = run(capsys, "--db", db, "report", "--format", "csv", "-m", "2030-01")
+    assert (code, out.splitlines()) == (0, ["section,name,total,share"])
+
+
+def test_report_unknown_format_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    with pytest.raises(SystemExit) as info:
+        main(["--db", str(db_path), "report", "--format", "xml"])
+    assert info.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
 
 
 def test_flag_beats_env_var_beats_default(
