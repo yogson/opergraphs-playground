@@ -172,3 +172,89 @@ def test_resolve_db_path_prefers_the_flag(tmp_path: Path) -> None:
     assert resolve_db_path(str(tmp_path / "flag.json"), env) == tmp_path / "flag.json"
     assert resolve_db_path(None, env) == tmp_path / "env.json"
     assert resolve_db_path("", env) == tmp_path / "env.json"
+
+
+# -- budgets ---------------------------------------------------------------------
+
+
+def test_set_budget_stores_two_decimal_string_and_keeps_version(
+    store: ExpenseStore,
+) -> None:
+    assert store.set_budget("  Food ", Decimal("250")) == ("food", Decimal("250.00"))
+    document = json.loads(store.path.read_text(encoding="utf-8"))
+    assert document["budgets"] == {"food": "250.00"}
+    assert document["version"] == 1
+    assert store.budgets() == {"food": Decimal("250.00")}
+
+
+def test_set_budget_overwrites_and_sorts(store: ExpenseStore) -> None:
+    store.set_budget("rent", Decimal("900"))
+    store.set_budget("food", Decimal("100"))
+    store.set_budget("FOOD", Decimal("120.50"))
+    assert list(store.budgets().items()) == [
+        ("food", Decimal("120.50")),
+        ("rent", Decimal("900.00")),
+    ]
+
+
+@pytest.mark.parametrize("amount", ["0", "-1", "1.001", "NaN", "Infinity"])
+def test_set_budget_rejects_bad_amount_and_writes_nothing(
+    store: ExpenseStore, amount: str
+) -> None:
+    with pytest.raises(ValidationError):
+        store.set_budget("food", Decimal(amount))
+    assert not store.path.exists()
+
+
+def test_set_budget_rejects_bad_category(store: ExpenseStore) -> None:
+    with pytest.raises(ValidationError):
+        store.set_budget("!!", Decimal("5"))
+    assert not store.path.exists()
+
+
+def test_budgets_survive_add_and_remove(store: ExpenseStore) -> None:
+    store.set_budget("food", Decimal("50"))
+    expense_id = add(store)
+    assert store.budgets() == {"food": Decimal("50.00")}
+    store.remove(expense_id)
+    assert store.budgets() == {"food": Decimal("50.00")}
+    assert json.loads(store.path.read_text(encoding="utf-8"))["budgets"] == {
+        "food": "50.00"
+    }
+
+
+def test_budget_does_not_disturb_expenses(store: ExpenseStore) -> None:
+    add(store)
+    store.set_budget("food", Decimal("50"))
+    assert [e.id for e in store.load()] == [1]
+    assert add(store) == 2
+
+
+def test_no_budgets_key_is_written_without_budgets(store: ExpenseStore) -> None:
+    add(store)
+    assert "budgets" not in json.loads(store.path.read_text(encoding="utf-8"))
+    assert store.budgets() == {}
+
+
+@pytest.mark.parametrize(
+    "budgets",
+    [
+        [],
+        "food",
+        None,
+        {"Food": "10.00"},
+        {"": "10.00"},
+        {"food": 10},
+        {"food": "abc"},
+        {"food": "0.00"},
+        {"food": "1.234"},
+    ],
+)
+def test_malformed_budgets_are_corrupt(store: ExpenseStore, budgets: object) -> None:
+    store.path.parent.mkdir(parents=True)
+    store.path.write_text(
+        json.dumps({"version": 1, "next_id": 1, "expenses": [], "budgets": budgets}),
+        encoding="utf-8",
+    )
+    with pytest.raises(CorruptStoreError, match="corrupt database"):
+        store.budgets()

@@ -84,7 +84,8 @@ def normalise_category(text: str) -> str:
     return category
 
 
-def _normalise_amount(amount: Decimal) -> Decimal:
+def normalise_amount(amount: Decimal) -> Decimal:
+    """Validate an amount (positive, at most 2 decimals) and return it in cents."""
     if not amount.is_finite():
         raise ValidationError("amount must be a finite number")
     if amount <= 0:
@@ -134,7 +135,7 @@ class Expense:
             raise ValidationError("category must be a string")
         if not isinstance(self.note, str):
             raise ValidationError("note must be a string")
-        object.__setattr__(self, "amount", _normalise_amount(self.amount))
+        object.__setattr__(self, "amount", normalise_amount(self.amount))
         object.__setattr__(self, "category", normalise_category(self.category))
         object.__setattr__(self, "note", _normalise_note(self.note))
 

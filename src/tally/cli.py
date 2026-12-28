@@ -1,4 +1,4 @@
-"""Command-line interface: ``tally add | list | remove | report``."""
+"""Command-line interface: ``tally add | list | remove | report | budget``."""
 
 from __future__ import annotations
 
@@ -17,7 +17,13 @@ from tally.models import (
     parse_date,
     parse_month,
 )
-from tally.report import build_report, format_amount, render_expenses, render_text
+from tally.report import (
+    build_report,
+    format_amount,
+    render_budgets,
+    render_expenses,
+    render_text,
+)
 from tally.storage import DB_ENV_VAR, ExpenseStore, StorageError, resolve_db_path
 
 PROG: Final = "tally"
@@ -114,6 +120,19 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--month", "-m", type=_month_arg, help="only this YYYY-MM")
     report.set_defaults(handler=_cmd_report)
 
+    budget = commands.add_parser("budget", help="manage monthly budgets")
+    budget_commands = budget.add_subparsers(
+        dest="budget_command", metavar="ACTION", required=True
+    )
+    budget_set = budget_commands.add_parser(
+        "set", help="set (or overwrite) the monthly budget of a category"
+    )
+    budget_set.add_argument("category", type=_category_arg, help="category, e.g. food")
+    budget_set.add_argument("amount", type=_amount_arg, help="amount, e.g. 250.00")
+    budget_set.set_defaults(handler=_cmd_budget_set)
+    budget_list = budget_commands.add_parser("list", help="list monthly budgets")
+    budget_list.set_defaults(handler=_cmd_budget_list)
+
     return parser
 
 
@@ -151,6 +170,15 @@ def _cmd_remove(store: ExpenseStore, args: argparse.Namespace) -> str:
 def _cmd_report(store: ExpenseStore, args: argparse.Namespace) -> str:
     report = build_report(store.load(), month=args.month)
     return render_text(report, month=args.month)
+
+
+def _cmd_budget_set(store: ExpenseStore, args: argparse.Namespace) -> str:
+    category, amount = store.set_budget(args.category, args.amount)
+    return f"Set budget {category} {format_amount(amount)}"
+
+
+def _cmd_budget_list(store: ExpenseStore, args: argparse.Namespace) -> str:
+    return render_budgets(store.budgets())
 
 
 # -- entry points ---------------------------------------------------------------

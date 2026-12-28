@@ -21,6 +21,8 @@ tally list --category food --month 2026-03 --limit 10
 tally remove 3                                          # delete by id
 tally report                                            # totals by category and month
 tally report --month 2026-03
+tally budget set food 250                               # monthly budget per category
+tally budget list
 ```
 
 | Command | What it does |
@@ -29,6 +31,8 @@ tally report --month 2026-03
 | `list [--category C] [--month YYYY-MM] [--limit N]` | Show expenses ordered by date, then id. `--limit` keeps the latest N. |
 | `remove ID` | Delete one expense. Ids are never reused. |
 | `report [--month YYYY-MM]` | Print the number of expenses, the grand total, and totals by category (with share) and by month. |
+| `budget set CATEGORY AMOUNT` | Set the monthly budget of a category (overwrites the old one). Stored in the optional `budgets` object of the JSON file. |
+| `budget list` | Show the budgets sorted by category. |
 
 Exit codes: `0` success, `1` runtime error (unknown id, corrupt database),
 `2` usage error.

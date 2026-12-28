@@ -4,6 +4,10 @@ The store is a single JSON document::
 
     {"version": 1, "next_id": 3, "expenses": [{"id": 1, ...}, {"id": 2, ...}]}
 
+An optional top-level ``"budgets"`` object maps a category to its monthly
+budget as a two-decimal string (``{"food": "250.00"}``). It is left out of the
+file while no budget is set, and every write keeps the budgets that are there.
+
 Writes are atomic: the new document is written to a temporary file in the same
 directory, flushed to disk and moved over the old file with ``os.replace``, so
 a crash never leaves a half-written database behind. Ids are never reused,
@@ -22,7 +26,13 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Final
 
-from tally.models import Expense, ValidationError
+from tally.models import (
+    Expense,
+    ValidationError,
+    normalise_amount,
+    normalise_category,
+    parse_amount,
+)
 
 DB_ENV_VAR: Final = "TALLY_DB"
 SCHEMA_VERSION: Final = 1
@@ -71,6 +81,7 @@ class _Snapshot:
 
     next_id: int
     expenses: tuple[Expense, ...]
+    budgets: Mapping[str, Decimal]
 
 
 class ExpenseStore:
@@ -109,6 +120,10 @@ class ExpenseStore:
         ]
         return sorted(matches, key=lambda expense: (expense.date, expense.id))
 
+    def budgets(self) -> dict[str, Decimal]:
+        """Return the monthly budgets sorted by category (empty if none)."""
+        return dict(sorted(self._read().budgets.items()))
+
     # -- writing ---------------------------------------------------------
 
     def add(
@@ -128,7 +143,7 @@ class ExpenseStore:
             category=category,
             note=note,
         )
-        self._write(snapshot.next_id + 1, [*snapshot.expenses, expense])
+        self._write(snapshot, snapshot.next_id + 1, [*snapshot.expenses, expense])
         return expense
 
     def remove(self, expense_id: int) -> Expense:
@@ -138,8 +153,24 @@ class ExpenseStore:
         if len(kept) == len(snapshot.expenses):
             raise ExpenseNotFoundError(f"no expense with id {expense_id}")
         removed = next(e for e in snapshot.expenses if e.id == expense_id)
-        self._write(snapshot.next_id, kept)
+        self._write(snapshot, snapshot.next_id, kept)
         return removed
+
+    def set_budget(self, category: str, amount: Decimal) -> tuple[str, Decimal]:
+        """Validate and save a monthly budget, replacing any earlier one.
+
+        Returns the normalised ``(category, amount)`` pair that was stored.
+        """
+        name = normalise_category(category)
+        cents = normalise_amount(amount)
+        snapshot = self._read()
+        self._write(
+            snapshot,
+            snapshot.next_id,
+            snapshot.expenses,
+            budgets={**snapshot.budgets, name: cents},
+        )
+        return name, cents
 
     # -- internals -------------------------------------------------------
 
@@ -147,7 +178,7 @@ class ExpenseStore:
         try:
             text = self._path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return _Snapshot(next_id=1, expenses=())
+            return _Snapshot(next_id=1, expenses=(), budgets={})
         except UnicodeDecodeError as exc:
             raise self._corrupt("file is not valid UTF-8") from exc
         except OSError as exc:
@@ -188,17 +219,45 @@ class ExpenseStore:
             raise self._corrupt("'next_id' must be an integer")
         if next_id <= highest:
             raise self._corrupt(f"'next_id' {next_id} is not above the highest id")
-        return _Snapshot(next_id=next_id, expenses=tuple(expenses))
+        budgets = self._decode_budgets(document.get("budgets", {}))
+        return _Snapshot(next_id=next_id, expenses=tuple(expenses), budgets=budgets)
+
+    def _decode_budgets(self, raw: object) -> dict[str, Decimal]:
+        if not isinstance(raw, dict):
+            raise self._corrupt("'budgets' must be an object")
+        budgets: dict[str, Decimal] = {}
+        for key, value in raw.items():
+            try:
+                if normalise_category(key) != key:
+                    raise ValidationError(f"category {key!r} is not normalised")
+                if not isinstance(value, str):
+                    raise ValidationError("amount must be stored as a string")
+                budgets[key] = normalise_amount(parse_amount(value))
+            except ValidationError as exc:
+                raise self._corrupt(f"budget {key!r}: {exc}") from exc
+        return budgets
 
     def _corrupt(self, reason: str) -> CorruptStoreError:
         return CorruptStoreError(f"corrupt database {self._path}: {reason}")
 
-    def _write(self, next_id: int, expenses: Iterable[Expense]) -> None:
-        payload = {
+    def _write(
+        self,
+        snapshot: _Snapshot,
+        next_id: int,
+        expenses: Iterable[Expense],
+        *,
+        budgets: Mapping[str, Decimal] | None = None,
+    ) -> None:
+        payload: dict[str, object] = {
             "version": SCHEMA_VERSION,
             "next_id": next_id,
             "expenses": [expense.to_dict() for expense in expenses],
         }
+        kept = snapshot.budgets if budgets is None else budgets
+        if kept:
+            payload["budgets"] = {
+                name: str(amount) for name, amount in sorted(kept.items())
+            }
         try:
             _atomic_write_json(self._path, payload)
         except OSError as exc:
