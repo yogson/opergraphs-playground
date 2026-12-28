@@ -6,6 +6,7 @@ enforces the same rules and reports problems with ``ValidationError``.
 
 from __future__ import annotations
 
+import calendar
 import datetime as dt
 import re
 from collections.abc import Mapping, Sequence
@@ -189,6 +190,46 @@ class Expense:
         )
 
 
+def _clamped_day(year: int, month: int, day: int) -> dt.date:
+    """``day`` of the month, moved to the month's last day if it is too large."""
+    last = calendar.monthrange(year, month)[1]
+    return dt.date(year, month, min(day, last))
+
+
+def occurrence_dates(every: str, start: dt.date, through: dt.date) -> list[dt.date]:
+    """Dates of a recurrence from ``start`` up to and including ``through``.
+
+    Weekly rules repeat every 7 days. Monthly rules fall on ``start.day`` of each
+    month; in a shorter month the day moves to the month's last day, while the
+    anchor stays ``start.day`` (31 Jan, 28 Feb, 31 Mar). Empty if ``through`` is
+    before ``start``.
+    """
+    dates: list[dt.date] = []
+    if every == "weekly":
+        current = start
+        step = dt.timedelta(days=7)
+        while current <= through:
+            dates.append(current)
+            try:
+                current += step
+            except OverflowError:
+                break
+        return dates
+    if every != "monthly":
+        raise ValidationError(f"invalid frequency {every!r}")
+    index = start.year * 12 + start.month - 1
+    while True:
+        year, month = divmod(index, 12)
+        if year > dt.MAXYEAR:
+            break
+        current = _clamped_day(year, month + 1, start.day)
+        if current > through:
+            break
+        dates.append(current)
+        index += 1
+    return dates
+
+
 @dataclass(frozen=True, slots=True)
 class RecurringRule:
     """One recurring-expense rule.
@@ -206,6 +247,7 @@ class RecurringRule:
     start: dt.date
     end: dt.date | None = None
     note: str = ""
+    applied_through: dt.date | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.id, bool) or not isinstance(self.id, int):
@@ -227,6 +269,11 @@ class RecurringRule:
             isinstance(self.end, dt.datetime) or not isinstance(self.end, dt.date)
         ):
             raise ValidationError("end must be a datetime.date")
+        if self.applied_through is not None and (
+            isinstance(self.applied_through, dt.datetime)
+            or not isinstance(self.applied_through, dt.date)
+        ):
+            raise ValidationError("applied_through must be a datetime.date")
         if not isinstance(self.note, str):
             raise ValidationError("note must be a string")
         if self.end is not None and self.end < self.start:
@@ -250,6 +297,8 @@ class RecurringRule:
         if self.end is not None:
             data["end"] = self.end.isoformat()
         data["note"] = self.note
+        if self.applied_through is not None:
+            data["applied_through"] = self.applied_through.isoformat()
         return data
 
     @classmethod
@@ -265,6 +314,7 @@ class RecurringRule:
         every = data["every"]
         raw_start = data["start"]
         raw_end = data.get("end")
+        raw_through = data.get("applied_through")
         note = data.get("note", "")
         if isinstance(rule_id, bool) or not isinstance(rule_id, int):
             raise ValidationError("id must be an integer")
@@ -278,6 +328,8 @@ class RecurringRule:
             raise ValidationError("start must be a string")
         if raw_end is not None and not isinstance(raw_end, str):
             raise ValidationError("end must be a string")
+        if raw_through is not None and not isinstance(raw_through, str):
+            raise ValidationError("applied_through must be a string")
         if not isinstance(note, str):
             raise ValidationError("note must be a string")
         return cls(
@@ -288,7 +340,21 @@ class RecurringRule:
             start=parse_date(raw_start),
             end=None if raw_end is None else parse_date(raw_end),
             note=note,
+            applied_through=(None if raw_through is None else parse_date(raw_through)),
         )
+
+    def due_through(self, until: dt.date) -> dt.date:
+        """The date a run for ``until`` applies through: never after ``end``."""
+        return until if self.end is None else min(until, self.end)
+
+    def occurrences(self, until: dt.date) -> list[dt.date]:
+        """Occurrence dates from ``start`` through ``until``, never after ``end``."""
+        return occurrence_dates(self.every, self.start, self.due_through(until))
+
+    def pending(self, until: dt.date) -> list[dt.date]:
+        """Occurrences up to ``until`` that lie after the watermark."""
+        mark = self.applied_through
+        return [d for d in self.occurrences(until) if mark is None or d > mark]
 
 
 @dataclass(frozen=True, slots=True)

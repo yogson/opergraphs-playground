@@ -32,6 +32,7 @@ tally budget report                                     # same as report --budge
 tally budget report --month 2026-02
 tally recur add rent 900 --every monthly --start 2026-01-01 [--end DATE] [--note TEXT]
 tally recur list
+tally recur apply [--until DATE]
 tally recur remove 1
 tally import expenses.csv                               # add many expenses from a CSV file
 ```
@@ -49,8 +50,9 @@ tally import expenses.csv                               # add many expenses from
 | `budget set CATEGORY AMOUNT` | Set the monthly budget of a category (overwrites the old one). Stored in the optional `budgets` object of the JSON file. |
 | `budget list` | Show the budgets sorted by category. |
 | `budget report [--month YYYY-MM]` | Alias of `report --budgets [--month YYYY-MM]`: identical output and exit code (default month: current). An invalid month is a usage error (exit `2`). |
-| `recur add CATEGORY AMOUNT --every monthly\|weekly --start DATE [--end DATE] [--note TEXT]` | Save a recurring rule in the optional `recurring` list of the JSON file and print it with its id. Same validation as `add`; `--end` before `--start` is an error (exit `1`). Rule ids are never reused (tracked by the optional `recurring_next_id`). Creating expenses from rules is not part of this command. |
+| `recur add CATEGORY AMOUNT --every monthly\|weekly --start DATE [--end DATE] [--note TEXT]` | Save a recurring rule in the optional `recurring` list of the JSON file and print it with its id. Same validation as `add`; `--end` before `--start` is an error (exit `1`). Rule ids are never reused (tracked by the optional `recurring_next_id`). |
 | `recur list` | Show every rule (id, category, amount, frequency, start, end, note), or `No recurring rules.`. |
+| `recur apply [--until DATE]` | Create the expenses due from every rule, from its start up to and including `--until` (default: today) and never after its `--end`. Weekly rules repeat every 7 days; monthly rules use the start's day of month, moved to the last day in shorter months (31 Jan, 28 Feb, 31 Mar). Each rule stores an `applied_through` watermark, saved in the same atomic write as the new expenses, so a repeat run creates nothing and an expense deleted with `remove` is not recreated. Prints one `#ID: DATE AMOUNT CATEGORY` line per expense (date, then id) and `Created: N`; prints `tally: warning: ...` on stderr once per over-budget category and month among the created expenses. |
 | `recur remove ID` | Delete only the rule; expenses are not touched. An unknown id is an error (exit `1`). |
 | `import PATH` | Add every row of a UTF-8 CSV file (header `date,amount,category[,note]`) as an expense, all or nothing (see below). |
 
