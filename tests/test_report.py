@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 from decimal import Decimal
 
 import pytest
 
 from tally.report import (
+    Report,
     build_report,
     format_amount,
+    render_csv,
     render_expenses,
     render_json,
     render_table,
@@ -202,3 +206,51 @@ def test_render_json_empty_report() -> None:
         "by_month": [],
         "by_month_category": [],
     }
+
+
+def _parse_csv(text: str) -> list[list[str]]:
+    return list(csv.reader(io.StringIO(text)))
+
+
+def test_render_csv_rows_and_decimal_strings() -> None:
+    expenses = [
+        make_expense(1, "2026-01-05", "1000.00", "food"),
+        make_expense(2, "2026-01-06", "234.50", "food"),
+        make_expense(3, "2026-02-01", "1234.50", "rent"),
+    ]
+    rows = _parse_csv(render_csv(build_report(expenses)))
+    assert rows == [
+        ["section", "month", "category", "count", "total", "share"],
+        ["total", "", "", "3", "2469.00", ""],
+        ["category", "", "food", "", "1234.50", "50.0"],
+        ["category", "", "rent", "", "1234.50", "50.0"],
+        ["month", "2026-01", "", "", "1234.50", ""],
+        ["month", "2026-02", "", "", "1234.50", ""],
+        ["month_category", "2026-01", "food", "", "1234.50", ""],
+        ["month_category", "2026-02", "rent", "", "1234.50", ""],
+    ]
+
+
+def test_render_csv_escapes_special_characters() -> None:
+    # Validation forbids such categories; build the report directly to check
+    # that the writer still escapes them.
+    name = 'a,"b"'
+    report = Report(
+        count=1,
+        total=Decimal("5.00"),
+        by_category=((name, Decimal("5.00")),),
+        by_month=(("2026-01", Decimal("5.00")),),
+        by_month_category=(("2026-01", name, Decimal("5.00")),),
+    )
+    text = render_csv(report)
+    assert not text.endswith("\n")
+    rows = _parse_csv(text)
+    assert rows[2][2] == name
+    assert rows[-1][2] == name
+
+
+def test_render_csv_empty_report() -> None:
+    assert _parse_csv(render_csv(build_report([]))) == [
+        ["section", "month", "category", "count", "total", "share"],
+        ["total", "", "", "0", "0.00", ""],
+    ]

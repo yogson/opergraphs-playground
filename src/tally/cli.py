@@ -22,6 +22,7 @@ from tally.report import (
     format_amount,
     render_budget_report,
     render_budgets,
+    render_csv,
     render_expenses,
     render_json,
     render_text,
@@ -30,7 +31,7 @@ from tally.storage import DB_ENV_VAR, ExpenseStore, StorageError, resolve_db_pat
 
 PROG: Final = "tally"
 
-REPORT_FORMATS: Final = ("text", "json")
+REPORT_FORMATS: Final = ("text", "json", "csv")
 
 Handler = Callable[[ExpenseStore, argparse.Namespace], str]
 
@@ -190,6 +191,8 @@ def _cmd_report(store: ExpenseStore, args: argparse.Namespace) -> str:
     report = build_report(store.load(), month=args.month)
     if args.format == "json":
         return render_json(report)
+    if args.format == "csv":
+        return render_csv(report)
     return render_text(report, month=args.month)
 
 
