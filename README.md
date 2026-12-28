@@ -22,6 +22,7 @@ tally remove 3                                          # delete by id
 tally report                                            # totals by category and month
 tally report --month 2026-03
 tally report --format json                              # machine-readable report
+tally report --format csv                               # flat CSV report
 tally budget set food 250                               # monthly budget per category
 tally budget list
 tally report --budgets                                  # budget vs spent, current month
@@ -34,7 +35,7 @@ tally report --budgets --month 2026-02
 | `list [--category C] [--month YYYY-MM] [--limit N]` | Show expenses ordered by date, then id. `--limit` keeps the latest N. |
 | `remove ID` | Delete one expense. Ids are never reused. |
 | `report [--month YYYY-MM]` | Print the number of expenses, the grand total, and totals by category (with share) and by month. |
-| `report [--month YYYY-MM] --format {text,json}` | `text` (default) is the table above. `json` prints one JSON document (see below) to stdout. Not allowed together with `--budgets` (usage error, exit `2`). |
+| `report [--month YYYY-MM] --format {text,json,csv}` | `text` (default) is the table above. `json` prints one JSON document and `csv` one CSV table (see below) to stdout. Not allowed together with `--budgets` (usage error, exit `2`). |
 | `report --budgets [--month YYYY-MM]` | Print only a table of budget, spent and remaining per budgeted category for the month (default: current). Overspent rows are marked `OVER`; the exit code stays `0`. |
 | `budget set CATEGORY AMOUNT` | Set the monthly budget of a category (overwrites the old one). Stored in the optional `budgets` object of the JSON file. |
 | `budget list` | Show the budgets sorted by category. |
@@ -62,6 +63,35 @@ report, without the `%`).
 and `by_month_category` by month, then category. With no expenses (or a
 `--month` without any) the output is still valid: `count` 0, `total` `"0.00"`
 and empty lists.
+
+### CSV report
+
+`tally report --format csv` prints one header row followed by data rows, written
+with Python's `csv` module (cells with commas or quotes are escaped, so the
+output round-trips through any CSV reader). The columns are
+`section,month,category,count,total,share`. Amounts are strings with two
+decimals and no thousands separators (e.g. `1234.50`); `share` is the
+percentage with one decimal, as in the JSON report. Cells that do not apply to
+a section are empty.
+
+| `section` | Filled columns | Rows |
+| --- | --- | --- |
+| `total` | `count`, `total` | exactly one, always first |
+| `category` | `category`, `total`, `share` | by total, largest first |
+| `month` | `month`, `total` | chronological |
+| `month_category` | `month`, `category`, `total` | by month, then category |
+
+```csv
+section,month,category,count,total,share
+total,,,3,1264.50,
+category,,food,,1234.50,97.6
+month,2026-01,,,1234.50,
+month_category,2026-01,food,,1234.50,
+```
+
+With no expenses (or a `--month` without any) the output is the header plus the
+total row `total,,,0,0.00,` and the exit code is `0`. `--format csv` together
+with `--budgets` is a usage error (exit `2`).
 
 Exit codes: `0` success, `1` runtime error (unknown id, corrupt database),
 `2` usage error.

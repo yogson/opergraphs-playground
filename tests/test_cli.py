@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 import subprocess
 import sys
@@ -417,3 +419,59 @@ def test_report_budgets_with_text_format_is_unchanged(
     _, plain, _ = run(capsys, "--db", db, "report", "--budgets")
     code, text, _ = run(capsys, "--db", db, "report", "--budgets", "--format", "text")
     assert (code, text) == (0, plain)
+
+
+def test_report_csv_matches_json_figures(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    code, out, err = run(capsys, "--db", db, "report", "--format", "csv")
+    assert (code, err) == (0, "")
+    rows = list(csv.reader(io.StringIO(out)))
+    assert rows[0] == ["section", "month", "category", "count", "total", "share"]
+    assert rows[1] == ["total", "", "", "3", "1264.50", ""]
+    assert ["category", "", "food", "", "1234.50", "97.6"] in rows
+    assert ["month", "2026-02", "", "", "30.00", ""] in rows
+    assert rows[-1] == ["month_category", "2026-02", "rent", "", "30.00", ""]
+    _, js, _ = run(capsys, "--db", db, "report", "--format", "json")
+    doc = json.loads(js)
+    assert rows[1][4] == doc["total"]
+    assert len(rows) == 2 + len(doc["by_category"]) + len(doc["by_month"]) + len(
+        doc["by_month_category"]
+    )
+
+
+def test_report_csv_month_filter(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    _, out, _ = run(capsys, "--db", db, "report", "--format", "csv", "-m", "2026-02")
+    rows = list(csv.reader(io.StringIO(out)))
+    assert rows[1] == ["total", "", "", "1", "30.00", ""]
+    assert {r[1] for r in rows[2:] if r[0] in ("month", "month_category")} == {
+        "2026-02"
+    }
+
+
+@pytest.mark.parametrize("extra", [[], ["--month", "2025-01"]])
+def test_report_csv_empty(
+    capsys: pytest.CaptureFixture[str], db_path: Path, extra: list[str]
+) -> None:
+    code, out, _ = run(
+        capsys, "--db", str(db_path), "report", "--format", "csv", *extra
+    )
+    assert code == 0
+    assert list(csv.reader(io.StringIO(out))) == [
+        ["section", "month", "category", "count", "total", "share"],
+        ["total", "", "", "0", "0.00", ""],
+    ]
+
+
+def test_report_budgets_with_csv_is_usage_error(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--db", str(db_path), "report", "--budgets", "--format", "csv"])
+    assert exc.value.code == 2

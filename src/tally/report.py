@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -238,3 +240,31 @@ def render_json(report: Report) -> str:
         ],
     }
     return json.dumps(document, indent=2)
+
+
+CSV_HEADER: Final = ("section", "month", "category", "count", "total", "share")
+
+
+def render_csv(report: Report) -> str:
+    """Render ``report`` as CSV: one header, a total row, then breakdown rows.
+
+    Rows are ``total``, ``category`` (with share), ``month`` and
+    ``month_category``; cells that do not apply to a section are empty. Amounts
+    are 2-decimal strings without thousands separators. There is no trailing
+    newline, so the caller can print the result.
+    """
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(CSV_HEADER)
+    writer.writerow(["total", "", "", report.count, _plain_amount(report.total), ""])
+    for name, total in report.by_category:
+        writer.writerow(
+            ["category", "", name, "", _plain_amount(total), f"{report.share(total)}"]
+        )
+    for name, total in report.by_month:
+        writer.writerow(["month", name, "", "", _plain_amount(total), ""])
+    for month, category, total in report.by_month_category:
+        writer.writerow(
+            ["month_category", month, category, "", _plain_amount(total), ""]
+        )
+    return buffer.getvalue().rstrip("\n")
