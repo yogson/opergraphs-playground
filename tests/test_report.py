@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 
 import pytest
@@ -8,6 +9,7 @@ from tally.report import (
     build_report,
     format_amount,
     render_expenses,
+    render_json,
     render_table,
     render_text,
     totals_by_category,
@@ -147,3 +149,56 @@ def test_render_budget_report_marks_only_overspent_rows() -> None:
         ["food", "50.00", "50.00", "0.00"],
         ["rent", "50.00", "50.01", "-0.01", "OVER"],
     ]
+
+
+def test_month_category_breakdown_is_ordered_and_exact() -> None:
+    expenses = [SAMPLE[3], SAMPLE[2], SAMPLE[1], SAMPLE[0], SAMPLE[0]]
+    report = build_report(expenses)
+    assert report.by_month_category == (
+        ("2026-01", "food", Decimal("20.20")),
+        ("2026-01", "rent", Decimal("20.20")),
+        ("2026-02", "food", Decimal("5.05")),
+        ("2026-02", "fun", Decimal("0.01")),
+    )
+
+
+def test_month_category_respects_month_filter() -> None:
+    report = build_report(SAMPLE, month="2026-02")
+    assert report.by_month_category == (
+        ("2026-02", "food", Decimal("5.05")),
+        ("2026-02", "fun", Decimal("0.01")),
+    )
+    assert build_report([]).by_month_category == ()
+
+
+def test_render_json_contents_and_decimal_strings() -> None:
+    expenses = [
+        make_expense(1, "2026-01-05", "1000.00", "food"),
+        make_expense(2, "2026-01-06", "234.50", "food"),
+        make_expense(3, "2026-02-01", "1234.50", "rent"),
+    ]
+    doc = json.loads(render_json(build_report(expenses)))
+    assert doc["count"] == 3
+    assert doc["total"] == "2469.00"
+    assert doc["by_category"] == [
+        {"category": "food", "total": "1234.50", "share": "50.0"},
+        {"category": "rent", "total": "1234.50", "share": "50.0"},
+    ]
+    assert doc["by_month"] == [
+        {"month": "2026-01", "total": "1234.50"},
+        {"month": "2026-02", "total": "1234.50"},
+    ]
+    assert doc["by_month_category"] == [
+        {"month": "2026-01", "category": "food", "total": "1234.50"},
+        {"month": "2026-02", "category": "rent", "total": "1234.50"},
+    ]
+
+
+def test_render_json_empty_report() -> None:
+    assert json.loads(render_json(build_report([]))) == {
+        "count": 0,
+        "total": "0.00",
+        "by_category": [],
+        "by_month": [],
+        "by_month_category": [],
+    }
