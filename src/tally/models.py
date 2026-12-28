@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Final
@@ -23,6 +23,9 @@ _DATE_RE: Final = re.compile(r"\d{4}-\d{2}-\d{2}")
 _MONTH_RE: Final = re.compile(r"(\d{4})-(\d{2})")
 
 _REQUIRED_KEYS: Final = ("id", "date", "amount", "category")
+
+IMPORT_HEADER: Final = ("date", "amount", "category")
+IMPORT_HEADER_WITH_NOTE: Final = ("date", "amount", "category", "note")
 
 
 class ValidationError(ValueError):
@@ -182,3 +185,29 @@ class Expense:
             category=category,
             note=note,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ImportRow:
+    """The fields of one expense to import, before an id is assigned."""
+
+    date: dt.date
+    amount: Decimal
+    category: str
+    note: str = ""
+
+
+def parse_import_row(cells: Sequence[str], header: Sequence[str]) -> ImportRow:
+    """Validate one CSV data row against ``header`` with the rules of ``tally add``.
+
+    Raises ``ValidationError`` describing the first problem found.
+    """
+    if len(cells) != len(header):
+        raise ValidationError(f"expected {len(header)} cells, found {len(cells)}")
+    values = dict(zip(header, cells, strict=True))
+    return ImportRow(
+        date=parse_date(values["date"]),
+        amount=normalise_amount(parse_amount(values["amount"])),
+        category=normalise_category(values["category"]),
+        note=_normalise_note(values.get("note", "")),
+    )

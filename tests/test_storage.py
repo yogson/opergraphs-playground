@@ -3,12 +3,14 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from tally.models import ValidationError
+from tally import storage
+from tally.models import ImportRow, ValidationError
 from tally.storage import (
     DB_ENV_VAR,
     CorruptStoreError,
@@ -258,3 +260,117 @@ def test_malformed_budgets_are_corrupt(store: ExpenseStore, budgets: object) -> 
     )
     with pytest.raises(CorruptStoreError, match="corrupt database"):
         store.budgets()
+
+
+# -- bulk add and CSV import ---------------------------------------------------
+
+
+def _rows(*items: tuple[str, str, str, str]) -> list[ImportRow]:
+    return [
+        ImportRow(date=dt.date.fromisoformat(d), amount=Decimal(a), category=c, note=n)
+        for d, a, c, n in items
+    ]
+
+
+def test_add_many_assigns_ids_in_order_and_advances_next_id(
+    store: ExpenseStore,
+) -> None:
+    store.add(date=dt.date(2026, 1, 1), amount=Decimal("1"), category="food")
+    added = store.add_many(
+        _rows(("2026-02-01", "2", "rent", ""), ("2026-02-02", "3.50", "fun", "x"))
+    )
+    assert [e.id for e in added] == [2, 3]
+    assert [e.id for e in store.load()] == [1, 2, 3]
+    document = json.loads(store.path.read_text(encoding="utf-8"))
+    assert document["next_id"] == 4
+    assert document["expenses"][2]["amount"] == "3.50"
+
+
+def test_add_many_is_atomic_when_a_row_is_invalid(store: ExpenseStore) -> None:
+    store.add(date=dt.date(2026, 1, 1), amount=Decimal("1"), category="food")
+    before = store.path.read_bytes()
+    with pytest.raises(ValidationError, match="row 2"):
+        store.add_many(
+            _rows(("2026-02-01", "2", "rent", ""), ("2026-02-02", "-3", "fun", ""))
+        )
+    assert store.path.read_bytes() == before
+
+
+def test_add_many_keeps_budgets_and_writes_once(
+    store: ExpenseStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.set_budget("food", Decimal("250"))
+    calls: list[int] = []
+    original = storage._atomic_write_json
+
+    def counting(path: Path, payload: Mapping[str, object]) -> None:
+        calls.append(1)
+        original(path, payload)
+
+    monkeypatch.setattr(storage, "_atomic_write_json", counting)
+    store.add_many(
+        _rows(("2026-02-01", "2", "food", ""), ("2026-02-02", "3", "food", ""))
+    )
+    assert len(calls) == 1
+    assert store.budgets() == {"food": Decimal("250.00")}
+
+
+def test_add_many_with_no_rows_does_not_create_the_file(store: ExpenseStore) -> None:
+    assert store.add_many([]) == []
+    assert not store.path.exists()
+
+
+def test_import_csv_rejects_bad_headers(store: ExpenseStore, tmp_path: Path) -> None:
+    for header in (
+        "date,amount",
+        "amount,date,category",
+        "date,amount,category,note,extra",
+        "Date,Amount,Category",
+    ):
+        source = tmp_path / "in.csv"
+        source.write_text(header + "\n2026-01-01,1,food\n", encoding="utf-8")
+        with pytest.raises(StorageError, match="invalid header"):
+            store.import_csv(source)
+    assert not store.path.exists()
+
+
+def test_import_csv_empty_and_invalid_files(
+    store: ExpenseStore, tmp_path: Path
+) -> None:
+    empty = tmp_path / "empty.csv"
+    empty.write_bytes(b"")
+    with pytest.raises(StorageError, match="empty"):
+        store.import_csv(empty)
+    bad = tmp_path / "bad.csv"
+    bad.write_bytes(b"date,amount,category\n2026-01-01,1,caf\xe9\n")
+    with pytest.raises(StorageError, match="UTF-8"):
+        store.import_csv(bad)
+    with pytest.raises(StorageError, match="cannot read"):
+        store.import_csv(tmp_path)
+    with pytest.raises(StorageError, match="cannot read"):
+        store.import_csv(tmp_path / "missing.csv")
+
+
+def test_import_csv_reports_csv_errors(store: ExpenseStore, tmp_path: Path) -> None:
+    huge = tmp_path / "huge.csv"
+    huge.write_text("date,amount,category\n2026-01-01,1," + "a" * 200_000 + "\n")
+    with pytest.raises(StorageError, match="invalid CSV"):
+        store.import_csv(huge)
+
+
+def test_import_csv_row_numbers_count_lines_from_the_header(
+    store: ExpenseStore, tmp_path: Path
+) -> None:
+    source = tmp_path / "in.csv"
+    source.write_text(
+        "date,amount,category,note\n"
+        "2026-01-01,1,food,\n"
+        '2026-01-02,2,food,"two\nlines"\n'
+        "\n"
+        "2026-01-03,3\n",
+        encoding="utf-8",
+    )
+    result = store.import_csv(source)
+    assert (result.rows_read, result.imported) == (4, 0)
+    assert [e.row for e in result.errors] == [3, 5, 6]
+    assert not store.path.exists()

@@ -16,22 +16,27 @@ which is what ``next_id`` is for.
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import json
 import os
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Final
 
 from tally.models import (
+    IMPORT_HEADER,
+    IMPORT_HEADER_WITH_NOTE,
     Expense,
+    ImportRow,
     ValidationError,
     normalise_amount,
     normalise_category,
     parse_amount,
+    parse_import_row,
 )
 
 DB_ENV_VAR: Final = "TALLY_DB"
@@ -73,6 +78,27 @@ def resolve_db_path(
     if cli_value is not None and str(cli_value) != "":
         return Path(cli_value).expanduser()
     return default_db_path(env)
+
+
+@dataclass(frozen=True, slots=True)
+class RowError:
+    """One invalid CSV data row: its line number in the file and the reason."""
+
+    row: int
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class ImportResult:
+    """Outcome of ``ExpenseStore.import_csv``.
+
+    ``imported`` is 0 whenever ``errors`` is not empty: the import is
+    all-or-nothing.
+    """
+
+    rows_read: int
+    imported: int
+    errors: tuple[RowError, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +171,54 @@ class ExpenseStore:
         )
         self._write(snapshot, snapshot.next_id + 1, [*snapshot.expenses, expense])
         return expense
+
+    def add_many(self, rows: Iterable[ImportRow]) -> list[Expense]:
+        """Validate every row, then append them all with one atomic write.
+
+        Ids are assigned in order from ``next_id``. If any row is invalid
+        nothing is written. Existing expenses and budgets are kept.
+        """
+        snapshot = self._read()
+        added: list[Expense] = []
+        for position, row in enumerate(rows, start=1):
+            try:
+                added.append(
+                    Expense(
+                        id=snapshot.next_id + len(added),
+                        date=row.date,
+                        amount=row.amount,
+                        category=row.category,
+                        note=row.note,
+                    )
+                )
+            except ValidationError as exc:
+                raise ValidationError(f"row {position}: {exc}") from exc
+        if added:
+            self._write(
+                snapshot, snapshot.next_id + len(added), [*snapshot.expenses, *added]
+            )
+        return added
+
+    def import_csv(self, path: Path) -> ImportResult:
+        """Import a CSV file with a fixed header, all or nothing.
+
+        The header must be ``date,amount,category`` or
+        ``date,amount,category,note``. A bad header raises ``StorageError``.
+        If any data row is invalid, nothing is written and the result lists
+        the bad rows; otherwise every row is added with ``add_many``.
+        """
+        header, numbered = _read_csv_rows(path)
+        rows: list[ImportRow] = []
+        errors: list[RowError] = []
+        for number, cells in numbered:
+            try:
+                rows.append(parse_import_row(cells, header))
+            except ValidationError as exc:
+                errors.append(RowError(number, str(exc)))
+        if errors:
+            return ImportResult(len(numbered), 0, tuple(errors))
+        added = self.add_many(rows)
+        return ImportResult(len(numbered), len(added), ())
 
     def remove(self, expense_id: int) -> Expense:
         """Delete one expense and return what was removed."""
@@ -282,6 +356,37 @@ def _atomic_write_json(path: Path, payload: Mapping[str, object]) -> None:
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise
+
+
+def _read_csv_rows(path: Path) -> tuple[Sequence[str], list[tuple[int, list[str]]]]:
+    """Read a CSV file into its header and ``(line number, cells)`` data rows."""
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.reader(handle)
+            first = next(reader, None)
+            if first is None:
+                raise StorageError(f"{path}: file is empty, expected a header row")
+            if tuple(first) not in (IMPORT_HEADER, IMPORT_HEADER_WITH_NOTE):
+                plain = ",".join(IMPORT_HEADER)
+                with_note = ",".join(IMPORT_HEADER_WITH_NOTE)
+                raise StorageError(
+                    f"{path}: invalid header {','.join(first)!r}, "
+                    f"expected '{plain}' or '{with_note}'"
+                )
+            numbered: list[tuple[int, list[str]]] = []
+            while True:
+                start = reader.line_num + 1
+                cells = next(reader, None)
+                if cells is None:
+                    break
+                numbered.append((start, cells))
+    except UnicodeDecodeError:
+        raise StorageError(f"{path}: file is not valid UTF-8") from None
+    except csv.Error as exc:
+        raise StorageError(f"{path}: invalid CSV ({exc})") from exc
+    except OSError as exc:
+        raise StorageError(f"cannot read {path}: {exc.strerror}") from exc
+    return tuple(first), numbered
 
 
 def write_text_file(path: Path, text: str) -> None:
