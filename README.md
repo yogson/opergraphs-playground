@@ -28,6 +28,8 @@ tally budget set food 250                               # monthly budget per cat
 tally budget list
 tally report --budgets                                  # budget vs spent, current month
 tally report --budgets --month 2026-02
+tally budget report                                     # same as report --budgets
+tally budget report --month 2026-02
 tally import expenses.csv                               # add many expenses from a CSV file
 ```
 
@@ -42,6 +44,7 @@ tally import expenses.csv                               # add many expenses from
 | `report --budgets [--month YYYY-MM]` | Print only a table of budget, spent and remaining per budgeted category for the month (default: current). Overspent rows are marked `OVER`; the exit code stays `0`. |
 | `budget set CATEGORY AMOUNT` | Set the monthly budget of a category (overwrites the old one). Stored in the optional `budgets` object of the JSON file. |
 | `budget list` | Show the budgets sorted by category. |
+| `budget report [--month YYYY-MM]` | Alias of `report --budgets [--month YYYY-MM]`: identical output and exit code (default month: current). An invalid month is a usage error (exit `2`). |
 | `import PATH` | Add every row of a UTF-8 CSV file (header `date,amount,category[,note]`) as an expense, all or nothing (see below). |
 
 ### JSON report
