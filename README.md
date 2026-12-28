@@ -23,6 +23,8 @@ tally report                                            # totals by category and
 tally report --month 2026-03
 tally budget set food 250                               # monthly budget per category
 tally budget list
+tally report --budgets                                  # budget vs spent, current month
+tally report --budgets --month 2026-02
 ```
 
 | Command | What it does |
@@ -31,6 +33,7 @@ tally budget list
 | `list [--category C] [--month YYYY-MM] [--limit N]` | Show expenses ordered by date, then id. `--limit` keeps the latest N. |
 | `remove ID` | Delete one expense. Ids are never reused. |
 | `report [--month YYYY-MM]` | Print the number of expenses, the grand total, and totals by category (with share) and by month. |
+| `report --budgets [--month YYYY-MM]` | Print only a table of budget, spent and remaining per budgeted category for the month (default: current). Overspent rows are marked `OVER`; the exit code stays `0`. |
 | `budget set CATEGORY AMOUNT` | Set the monthly budget of a category (overwrites the old one). Stored in the optional `budgets` object of the JSON file. |
 | `budget list` | Show the budgets sorted by category. |
 

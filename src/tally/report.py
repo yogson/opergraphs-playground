@@ -131,6 +131,40 @@ def render_budgets(budgets: Mapping[str, Decimal]) -> str:
     return render_table(["Category", "Monthly budget"], rows, ["l", "r"])
 
 
+def render_budget_report(
+    budgets: Mapping[str, Decimal],
+    expenses: Iterable[Expense],
+    *,
+    month: str,
+) -> str:
+    """Render budget, spent and remaining per budgeted category for ``month``.
+
+    Only categories that have a budget are listed; rows where the spending is
+    above the budget are marked ``OVER``.
+    """
+    if not budgets:
+        return "No budgets set."
+    spent = totals_by_category(e for e in expenses if e.month == month)
+    rows: list[list[str]] = []
+    for name in sorted(budgets):
+        budget = budgets[name]
+        used = spent.get(name, _ZERO)
+        rows.append(
+            [
+                name,
+                format_amount(budget),
+                format_amount(used),
+                format_amount(budget - used),
+                "OVER" if used > budget else "",
+            ]
+        )
+    return render_table(
+        ["Category", "Budget", "Spent", "Remaining", "Status"],
+        rows,
+        ["l", "r", "r", "r", "l"],
+    )
+
+
 def render_text(report: Report, *, month: str | None = None) -> str:
     """Render the full text report: a summary line and two breakdown tables."""
     scope = f" for {month}" if month else ""

@@ -257,3 +257,71 @@ def test_v1_file_without_budgets_loads(
     code, out, _ = run(capsys, "--db", str(db_path), "budget", "list")
     assert code == 0
     assert out.strip() == "No budgets set."
+
+
+def _seed_budgets(capsys: pytest.CaptureFixture[str], db: str) -> None:
+    for argv in (
+        ("budget", "set", "food", "100"),
+        ("budget", "set", "rent", "900"),
+        ("budget", "set", "fun", "50"),
+        ("add", "40.50", "food", "--date", "2026-03-02"),
+        ("add", "19.50", "food", "--date", "2026-03-20"),
+        ("add", "950", "rent", "--date", "2026-03-01"),
+        ("add", "70", "travel", "--date", "2026-03-05"),
+        ("add", "30", "food", "--date", "2026-02-10"),
+        ("add", "130", "fun", "--date", "2026-02-11"),
+    ):
+        assert run(capsys, "--db", db, *argv)[0] == 0
+
+
+def test_report_budgets_current_month(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _seed_budgets(capsys, db)
+    code, out, _ = run(capsys, "--db", db, "report", "--budgets")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[0].split() == ["Category", "Budget", "Spent", "Remaining", "Status"]
+    assert [line.split() for line in lines[2:]] == [
+        ["food", "100.00", "60.00", "40.00"],
+        ["fun", "50.00", "0.00", "50.00"],
+        ["rent", "900.00", "950.00", "-50.00", "OVER"],
+    ]
+    assert "travel" not in out
+
+
+def test_report_budgets_month_override(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _seed_budgets(capsys, db)
+    code, out, _ = run(capsys, "--db", db, "report", "--budgets", "--month", "2026-02")
+    assert code == 0
+    assert [line.split() for line in out.splitlines()[2:]] == [
+        ["food", "100.00", "30.00", "70.00"],
+        ["fun", "50.00", "130.00", "-80.00", "OVER"],
+        ["rent", "900.00", "0.00", "900.00"],
+    ]
+
+
+def test_report_budgets_without_budgets(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, "add", "5", "food")
+    code, out, _ = run(capsys, "--db", db, "report", "--budgets")
+    assert code == 0
+    assert out.strip() == "No budgets set."
+
+
+def test_report_without_budgets_flag_is_unchanged(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _seed_budgets(capsys, db)
+    _, out, _ = run(capsys, "--db", db, "report", "--month", "2026-03")
+    assert out.startswith("4 expenses for 2026-03, total 1,080.00")
+    assert "Remaining" not in out
+    _, out, _ = run(capsys, "--db", db, "report")
+    assert out.startswith("6 expenses, total 1,240.00")
