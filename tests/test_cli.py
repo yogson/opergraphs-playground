@@ -587,3 +587,130 @@ def test_report_budgets_with_output_is_usage_error(
     assert info.value.code == 2
     assert "--budgets" in capsys.readouterr().err
     assert not target.exists()
+
+
+# -- import --------------------------------------------------------------------
+
+
+def write_csv(tmp_path: Path, text: str, name: str = "in.csv") -> Path:
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8", newline="")
+    return path
+
+
+def test_import_clean_file_with_note(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, "add", "5", "rent", "-d", "2026-01-01")
+    source = write_csv(
+        tmp_path,
+        "date,amount,category,note\n"
+        "2026-02-01,12.5,Food,lunch\n"
+        '2026-02-02,3,fun,"a, b"\n'
+        "2026-02-02,3,fun,\n",
+    )
+    code, out, err = run(capsys, "--db", db, "import", str(source))
+    assert (code, err) == (0, "")
+    assert out.splitlines() == ["Rows read: 3", "Imported: 3", "Skipped: 0"]
+    document = json.loads(db_path.read_text(encoding="utf-8"))
+    assert document["next_id"] == 5
+    assert [e["id"] for e in document["expenses"]] == [1, 2, 3, 4]
+    assert document["expenses"][1] == {
+        "id": 2,
+        "date": "2026-02-01",
+        "amount": "12.50",
+        "category": "food",
+        "note": "lunch",
+    }
+    assert document["expenses"][2]["note"] == "a, b"
+    assert document["expenses"][3]["amount"] == "3.00"  # duplicates are kept
+
+
+def test_import_clean_file_without_note_column(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path
+) -> None:
+    source = write_csv(tmp_path, "date,amount,category\r\n2026-02-01,7,food\r\n")
+    code, out, _ = run(capsys, "--db", str(db_path), "import", str(source))
+    assert code == 0
+    assert "Imported: 1" in out
+    expense = json.loads(db_path.read_text(encoding="utf-8"))["expenses"][0]
+    assert (expense["amount"], expense["note"]) == ("7.00", "")
+
+
+def test_import_bad_rows_writes_nothing(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, "add", "5", "rent", "-d", "2026-01-01")
+    before = db_path.read_bytes()
+    source = write_csv(
+        tmp_path,
+        "date,amount,category,note\n"
+        "2026-02-01,12.5,food,ok\n"
+        "01.02.2026,1,food,\n"
+        "2026-02-03,abc,food,\n"
+        "2026-02-04,1,,\n"
+        "2026-02-05,1,food\n",
+    )
+    code, out, err = run(capsys, "--db", db, "import", str(source))
+    assert code == 1
+    lines = out.splitlines()
+    assert lines[:3] == [
+        "Rows read: 5",
+        "Imported: 0",
+        "Nothing imported: 4 bad row(s)",
+    ]
+    assert lines[3].startswith("row 3: invalid date")
+    assert lines[4].startswith("row 4: invalid amount")
+    assert lines[5].startswith("row 5: category must not be empty")
+    assert lines[6] == "row 6: expected 4 cells, found 3"
+    assert err.startswith("tally: error: import rejected")
+    assert db_path.read_bytes() == before
+
+
+def test_import_header_only_file_changes_nothing(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path
+) -> None:
+    source = write_csv(tmp_path, "date,amount,category\n")
+    code, out, _ = run(capsys, "--db", str(db_path), "import", str(source))
+    assert code == 0
+    assert out.splitlines() == ["Rows read: 0", "Imported: 0", "Skipped: 0"]
+    assert not db_path.exists()
+
+
+def test_import_missing_file_is_a_clean_error(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path
+) -> None:
+    code, out, err = run(
+        capsys, "--db", str(db_path), "import", str(tmp_path / "nope.csv")
+    )
+    assert (code, out) == (1, "")
+    assert err.startswith("tally: error: cannot read")
+    assert "Traceback" not in err
+    assert not db_path.exists()
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "date,amount\n2026-01-01,1\n", "amount,date,category\n1,2026-01-01,a\n"],
+)
+def test_import_wrong_header_fails(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path, text: str
+) -> None:
+    code, out, err = run(
+        capsys, "--db", str(db_path), "import", str(write_csv(tmp_path, text))
+    )
+    assert (code, out) == (1, "")
+    assert err.startswith("tally: error: ")
+    assert not db_path.exists()
+
+
+def test_import_invalid_utf8_is_a_clean_error(
+    capsys: pytest.CaptureFixture[str], db_path: Path, tmp_path: Path
+) -> None:
+    source = tmp_path / "latin.csv"
+    source.write_bytes(b"date,amount,category\n2026-01-01,1,caf\xe9\n")
+    code, _, err = run(capsys, "--db", str(db_path), "import", str(source))
+    assert code == 1
+    assert "not valid UTF-8" in err

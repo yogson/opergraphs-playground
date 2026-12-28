@@ -48,6 +48,14 @@ def today() -> dt.date:
     return dt.date.today()
 
 
+class ImportRejectedError(Exception):
+    """An import found bad rows; ``report`` is the summary printed on stdout."""
+
+    def __init__(self, report: str, bad_rows: int) -> None:
+        super().__init__(f"import rejected: {bad_rows} bad row(s), nothing imported")
+        self.report = report
+
+
 # -- argument converters -------------------------------------------------------
 
 
@@ -151,6 +159,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     report.set_defaults(handler=_cmd_report)
 
+    import_ = commands.add_parser(
+        "import", help="add expenses from a CSV file (all or nothing)"
+    )
+    import_.add_argument(
+        "path",
+        metavar="PATH",
+        type=Path,
+        help="UTF-8 CSV with header date,amount,category[,note]",
+    )
+    import_.set_defaults(handler=_cmd_import)
+
     budget = commands.add_parser("budget", help="manage monthly budgets")
     budget_commands = budget.add_subparsers(
         dest="budget_command", metavar="ACTION", required=True
@@ -210,6 +229,17 @@ def _cmd_report(store: ExpenseStore, args: argparse.Namespace) -> str:
     return render_text(report, month=args.month)
 
 
+def _cmd_import(store: ExpenseStore, args: argparse.Namespace) -> str:
+    result = store.import_csv(args.path)
+    lines = [f"Rows read: {result.rows_read}", f"Imported: {result.imported}"]
+    if not result.errors:
+        lines.append("Skipped: 0")
+        return "\n".join(lines)
+    lines.append(f"Nothing imported: {len(result.errors)} bad row(s)")
+    lines.extend(f"row {error.row}: {error.reason}" for error in result.errors)
+    raise ImportRejectedError("\n".join(lines), len(result.errors))
+
+
 def _cmd_budget_set(store: ExpenseStore, args: argparse.Namespace) -> str:
     category, amount = store.set_budget(args.category, args.amount)
     return f"Set budget {category} {format_amount(amount)}"
@@ -241,6 +271,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         destination: Path | None = getattr(args, "output", None)
         if destination is not None:
             write_text_file(destination, output + "\n")
+    except ImportRejectedError as exc:
+        print(exc.report)
+        print(f"{PROG}: error: {exc}", file=sys.stderr)
+        return 1
     except (StorageError, ValidationError) as exc:
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return 1

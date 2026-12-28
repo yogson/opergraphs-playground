@@ -28,6 +28,7 @@ tally budget set food 250                               # monthly budget per cat
 tally budget list
 tally report --budgets                                  # budget vs spent, current month
 tally report --budgets --month 2026-02
+tally import expenses.csv                               # add many expenses from a CSV file
 ```
 
 | Command | What it does |
@@ -41,6 +42,7 @@ tally report --budgets --month 2026-02
 | `report --budgets [--month YYYY-MM]` | Print only a table of budget, spent and remaining per budgeted category for the month (default: current). Overspent rows are marked `OVER`; the exit code stays `0`. |
 | `budget set CATEGORY AMOUNT` | Set the monthly budget of a category (overwrites the old one). Stored in the optional `budgets` object of the JSON file. |
 | `budget list` | Show the budgets sorted by category. |
+| `import PATH` | Add every row of a UTF-8 CSV file (header `date,amount,category[,note]`) as an expense, all or nothing (see below). |
 
 ### JSON report
 
@@ -95,8 +97,51 @@ With no expenses (or a `--month` without any) the output is the header plus the
 total row `total,,,0,0.00,` and the exit code is `0`. `--format csv` together
 with `--budgets` is a usage error (exit `2`).
 
-Exit codes: `0` success, `1` runtime error (unknown id, corrupt database),
-`2` usage error.
+### Importing a CSV file
+
+`tally import PATH` reads a UTF-8 CSV file and adds one expense per row, with
+the same rules as `tally add`. The first line must be exactly
+`date,amount,category` or `date,amount,category,note`; any other header
+(missing, renamed, extra or reordered columns) is an error.
+
+```csv
+date,amount,category,note
+2026-03-01,12.50,food,lunch
+2026-03-02,800,rent,
+2026-03-03,4.2,Transport,"bus, tram"
+```
+
+Accepted formats:
+
+- `date`: ISO `YYYY-MM-DD` only (`01.03.2026` is rejected).
+- `amount`: positive, dot as decimal separator, at most 2 decimals, no
+  thousands separators (`1234.50`, not `1,234.50`). It is stored as a
+  two-decimal string, like `tally add`.
+- `category`: lower-cased and trimmed, same rules as `tally add`.
+- `note`: optional (empty or the whole column left out), single line, at most
+  200 characters.
+
+The import is all or nothing. If every row is valid, all of them are added
+(ids continue from the next free id) and the summary is printed, exit `0`:
+
+```
+Rows read: 3
+Imported: 3
+Skipped: 0
+```
+
+If any row is invalid, nothing is imported and the database file is left
+untouched. The summary shows `Imported: 0` plus one line per bad row with its
+line number in the file (the header is line 1) and the reason, for example
+`row 3: invalid date '01.03.2026': expected YYYY-MM-DD`, and the exit code is
+`1`. A blank line or a row with the wrong number of cells counts as a bad row.
+Rows that look like duplicates of existing expenses are imported normally,
+without a warning. A header-only file imports nothing and exits `0`. A missing
+or unreadable file, invalid UTF-8 or a wrong header gives `tally: error: ...`
+and exit `1`. There is no `--dry-run` and no column mapping.
+
+Exit codes: `0` success, `1` runtime error (unknown id, corrupt database,
+bad CSV file), `2` usage error.
 
 ## Where the data lives
 

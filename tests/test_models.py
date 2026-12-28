@@ -10,10 +10,12 @@ from tally.models import (
     MAX_CATEGORY_LENGTH,
     MAX_NOTE_LENGTH,
     Expense,
+    ImportRow,
     ValidationError,
     normalise_category,
     parse_amount,
     parse_date,
+    parse_import_row,
     parse_month,
 )
 
@@ -117,3 +119,41 @@ def test_parsers() -> None:
     with pytest.raises(ValidationError):
         parse_month("2026-13")
     assert normalise_category("Food") == "food"
+
+
+def test_parse_import_row_applies_the_add_rules() -> None:
+    header = ("date", "amount", "category", "note")
+    row = parse_import_row([" 2026-01-05", "12.5 ", " Food  Court", " lunch "], header)
+    assert row == ImportRow(
+        dt.date(2026, 1, 5), Decimal("12.50"), "food court", "lunch"
+    )
+    assert str(row.amount) == "12.50"
+
+
+def test_parse_import_row_without_note_column() -> None:
+    row = parse_import_row(["2026-01-05", "3", "fun"], ("date", "amount", "category"))
+    assert row.note == ""
+
+
+@pytest.mark.parametrize(
+    ("cells", "message"),
+    [
+        (["", "1", "food", ""], "invalid date"),
+        (["05.01.2026", "1", "food", ""], "invalid date"),
+        (["2026-02-30", "1", "food", ""], "no such day"),
+        (["2026-01-05", "abc", "food", ""], "invalid amount"),
+        (["2026-01-05", "1,000.00", "food", ""], "invalid amount"),
+        (["2026-01-05", "0", "food", ""], "greater than zero"),
+        (["2026-01-05", "1.234", "food", ""], "at most 2 decimal"),
+        (["2026-01-05", "1", "", ""], "category must not be empty"),
+        (["2026-01-05", "1", "bad!", ""], "invalid category"),
+        (["2026-01-05", "1", "food", "a\nb"], "single line"),
+        (["2026-01-05", "1", "food", "x" * 201], "note is longer"),
+        (["2026-01-05", "1", "food"], "expected 4 cells, found 3"),
+        (["2026-01-05", "1", "food", "", ""], "expected 4 cells, found 5"),
+        ([], "expected 4 cells, found 0"),
+    ],
+)
+def test_parse_import_row_rejects_bad_rows(cells: list[str], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        parse_import_row(cells, ("date", "amount", "category", "note"))
