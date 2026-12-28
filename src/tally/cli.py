@@ -23,11 +23,14 @@ from tally.report import (
     render_budget_report,
     render_budgets,
     render_expenses,
+    render_json,
     render_text,
 )
 from tally.storage import DB_ENV_VAR, ExpenseStore, StorageError, resolve_db_path
 
 PROG: Final = "tally"
+
+REPORT_FORMATS: Final = ("text", "json")
 
 Handler = Callable[[ExpenseStore, argparse.Namespace], str]
 
@@ -125,6 +128,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="show budget, spent and remaining per budgeted category "
         "(current month unless --month is given)",
     )
+    report.add_argument(
+        "--format",
+        choices=REPORT_FORMATS,
+        default="text",
+        help="output format (default: text); not allowed with --budgets unless text",
+    )
     report.set_defaults(handler=_cmd_report)
 
     budget = commands.add_parser("budget", help="manage monthly budgets")
@@ -179,6 +188,8 @@ def _cmd_report(store: ExpenseStore, args: argparse.Namespace) -> str:
         month: str = args.month if args.month is not None else f"{today():%Y-%m}"
         return render_budget_report(store.budgets(), store.load(), month=month)
     report = build_report(store.load(), month=args.month)
+    if args.format == "json":
+        return render_json(report)
     return render_text(report, month=args.month)
 
 
@@ -202,6 +213,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "report" and args.budgets and args.format != "text":
+        parser.error(f"--format {args.format} cannot be combined with --budgets")
     handler: Handler = args.handler
     store = ExpenseStore(resolve_db_path(args.db))
     try:

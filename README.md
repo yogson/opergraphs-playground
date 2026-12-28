@@ -21,6 +21,7 @@ tally list --category food --month 2026-03 --limit 10
 tally remove 3                                          # delete by id
 tally report                                            # totals by category and month
 tally report --month 2026-03
+tally report --format json                              # machine-readable report
 tally budget set food 250                               # monthly budget per category
 tally budget list
 tally report --budgets                                  # budget vs spent, current month
@@ -33,9 +34,34 @@ tally report --budgets --month 2026-02
 | `list [--category C] [--month YYYY-MM] [--limit N]` | Show expenses ordered by date, then id. `--limit` keeps the latest N. |
 | `remove ID` | Delete one expense. Ids are never reused. |
 | `report [--month YYYY-MM]` | Print the number of expenses, the grand total, and totals by category (with share) and by month. |
+| `report [--month YYYY-MM] --format {text,json}` | `text` (default) is the table above. `json` prints one JSON document (see below) to stdout. Not allowed together with `--budgets` (usage error, exit `2`). |
 | `report --budgets [--month YYYY-MM]` | Print only a table of budget, spent and remaining per budgeted category for the month (default: current). Overspent rows are marked `OVER`; the exit code stays `0`. |
 | `budget set CATEGORY AMOUNT` | Set the monthly budget of a category (overwrites the old one). Stored in the optional `budgets` object of the JSON file. |
 | `budget list` | Show the budgets sorted by category. |
+
+### JSON report
+
+`tally report --format json` prints one document. Every amount is a string with
+two decimals and no thousands separators (never a float); `share` is the
+percentage of the grand total with one decimal, as a string (as in the text
+report, without the `%`).
+
+```json
+{
+  "count": 3,
+  "total": "1264.50",
+  "by_category": [{"category": "food", "total": "1234.50", "share": "97.6"}],
+  "by_month": [{"month": "2026-01", "total": "1234.50"}],
+  "by_month_category": [
+    {"month": "2026-01", "category": "food", "total": "1234.50"}
+  ]
+}
+```
+
+`by_category` is ordered by total (largest first), `by_month` chronologically
+and `by_month_category` by month, then category. With no expenses (or a
+`--month` without any) the output is still valid: `count` 0, `total` `"0.00"`
+and empty lists.
 
 Exit codes: `0` success, `1` runtime error (unknown id, corrupt database),
 `2` usage error.

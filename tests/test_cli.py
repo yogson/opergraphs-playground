@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -325,3 +326,94 @@ def test_report_without_budgets_flag_is_unchanged(
     assert "Remaining" not in out
     _, out, _ = run(capsys, "--db", db, "report")
     assert out.startswith("6 expenses, total 1,240.00")
+
+
+def _seed(capsys: pytest.CaptureFixture[str], db: str) -> None:
+    run(capsys, "--db", db, "add", "1000", "food", "-d", "2026-01-05")
+    run(capsys, "--db", db, "add", "234.50", "food", "-d", "2026-01-06")
+    run(capsys, "--db", db, "add", "30", "rent", "-d", "2026-02-05")
+
+
+def test_report_json_matches_text_figures(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    code, out, err = run(capsys, "--db", db, "report", "--format", "json")
+    assert (code, err) == (0, "")
+    doc = json.loads(out)
+    assert doc["count"] == 3
+    assert doc["total"] == "1264.50"
+    assert doc["by_category"][0] == {
+        "category": "food",
+        "total": "1234.50",
+        "share": "97.6",
+    }
+    assert doc["by_month"] == [
+        {"month": "2026-01", "total": "1234.50"},
+        {"month": "2026-02", "total": "30.00"},
+    ]
+    assert doc["by_month_category"][-1] == {
+        "month": "2026-02",
+        "category": "rent",
+        "total": "30.00",
+    }
+    _, text, _ = run(capsys, "--db", db, "report")
+    assert "1,264.50" in text
+
+
+def test_report_json_month_filter(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    _, out, _ = run(capsys, "--db", db, "report", "--format", "json", "-m", "2026-02")
+    doc = json.loads(out)
+    assert (doc["count"], doc["total"]) == (1, "30.00")
+    assert [r["month"] for r in doc["by_month_category"]] == ["2026-02"]
+
+
+@pytest.mark.parametrize("extra", [[], ["--month", "2025-01"]])
+def test_report_json_empty(
+    capsys: pytest.CaptureFixture[str], db_path: Path, extra: list[str]
+) -> None:
+    code, out, _ = run(
+        capsys, "--db", str(db_path), "report", "--format", "json", *extra
+    )
+    assert code == 0
+    assert json.loads(out) == {
+        "count": 0,
+        "total": "0.00",
+        "by_category": [],
+        "by_month": [],
+        "by_month_category": [],
+    }
+
+
+def test_report_format_text_is_unchanged(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    _seed(capsys, db)
+    _, default, _ = run(capsys, "--db", db, "report")
+    _, text, _ = run(capsys, "--db", db, "report", "--format", "text")
+    assert default == text
+
+
+def test_report_budgets_with_json_is_usage_error(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--db", str(db_path), "report", "--budgets", "--format", "json"])
+    assert exc.value.code == 2
+    assert "--budgets" in capsys.readouterr().err
+
+
+def test_report_budgets_with_text_format_is_unchanged(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, "budget", "set", "food", "250")
+    _, plain, _ = run(capsys, "--db", db, "report", "--budgets")
+    code, text, _ = run(capsys, "--db", db, "report", "--budgets", "--format", "text")
+    assert (code, text) == (0, plain)
