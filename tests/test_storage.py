@@ -544,3 +544,82 @@ def test_missing_next_id_continues_after_highest_rule(store: ExpenseStore) -> No
         encoding="utf-8",
     )
     assert _add_rule(store).id == 3
+
+
+# -- apply_rules ------------------------------------------------------------------
+
+
+def _rule_for_apply(store: ExpenseStore, **kw: object) -> RecurringRule:
+    fields: dict[str, object] = {
+        "category": "rent",
+        "amount": Decimal("900"),
+        "every": "monthly",
+        "start": dt.date(2026, 1, 31),
+    }
+    fields.update(kw)
+    return store.add_rule(**fields)  # type: ignore[arg-type]
+
+
+def test_apply_rules_creates_and_advances_watermark(store: ExpenseStore) -> None:
+    _rule_for_apply(store, note="flat")
+    created = store.apply_rules(dt.date(2026, 3, 31))
+    assert [(e.id, e.date.isoformat(), e.note) for e in created] == [
+        (1, "2026-01-31", "flat"),
+        (2, "2026-02-28", "flat"),
+        (3, "2026-03-31", "flat"),
+    ]
+    assert _doc(store)["next_id"] == 4
+    assert store.rules()[0].applied_through == dt.date(2026, 3, 31)
+    assert len(store.load()) == 3
+
+
+def test_apply_rules_is_idempotent_and_never_moves_back(store: ExpenseStore) -> None:
+    _rule_for_apply(store)
+    store.apply_rules(dt.date(2026, 3, 31))
+    before = store.path.read_text(encoding="utf-8")
+    assert store.apply_rules(dt.date(2026, 3, 31)) == []
+    assert store.apply_rules(dt.date(2026, 2, 1)) == []
+    assert store.path.read_text(encoding="utf-8") == before
+    assert store.rules()[0].applied_through == dt.date(2026, 3, 31)
+
+
+def test_apply_rules_does_not_recreate_removed_expense(store: ExpenseStore) -> None:
+    _rule_for_apply(store)
+    store.apply_rules(dt.date(2026, 2, 28))
+    store.remove(1)
+    assert store.apply_rules(dt.date(2026, 2, 28)) == []
+    created = store.apply_rules(dt.date(2026, 3, 31))
+    assert [e.date.isoformat() for e in created] == ["2026-03-31"]
+    assert [e.id for e in store.load()] == [2, 3]
+
+
+def test_apply_rules_respects_end_and_start(store: ExpenseStore) -> None:
+    _rule_for_apply(store, end=dt.date(2026, 2, 28))
+    _rule_for_apply(store, category="gym", start=dt.date(2027, 1, 1))
+    created = store.apply_rules(dt.date(2026, 12, 31))
+    assert [e.date.isoformat() for e in created] == ["2026-01-31", "2026-02-28"]
+    rules = store.rules()
+    assert rules[0].applied_through == dt.date(2026, 2, 28)
+    assert rules[1].applied_through is None
+
+
+def test_apply_rules_orders_by_date_then_id_and_writes_nothing_if_none(
+    store: ExpenseStore,
+) -> None:
+    assert store.apply_rules(dt.date(2026, 1, 1)) == []
+    assert not store.path.exists()
+    _rule_for_apply(store, start=dt.date(2026, 1, 1), every="weekly")
+    _rule_for_apply(store, category="gym", start=dt.date(2026, 1, 1))
+    created = store.apply_rules(dt.date(2026, 1, 8))
+    assert [(e.date.isoformat(), e.id, e.category) for e in created] == [
+        ("2026-01-01", 1, "rent"),
+        ("2026-01-01", 3, "gym"),
+        ("2026-01-08", 2, "rent"),
+    ]
+
+
+def test_apply_rules_keeps_expenses_after_rule_removed(store: ExpenseStore) -> None:
+    _rule_for_apply(store)
+    store.apply_rules(dt.date(2026, 2, 28))
+    store.remove_rule(1)
+    assert len(store.load()) == 2

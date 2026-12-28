@@ -14,6 +14,7 @@ from tally.models import (
     RecurringRule,
     ValidationError,
     normalise_category,
+    occurrence_dates,
     parse_amount,
     parse_date,
     parse_import_row,
@@ -279,3 +280,90 @@ def test_rule_end_before_start_message() -> None:
 def test_rule_from_dict_rejects_malformed(data: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         RecurringRule.from_dict(data)
+
+
+# -- occurrences ------------------------------------------------------------------
+
+
+def _d(text: str) -> dt.date:
+    return dt.date.fromisoformat(text)
+
+
+def test_monthly_clamps_to_last_day_but_keeps_anchor() -> None:
+    got = occurrence_dates("monthly", _d("2026-01-31"), _d("2026-04-30"))
+    assert got == [
+        _d("2026-01-31"),
+        _d("2026-02-28"),
+        _d("2026-03-31"),
+        _d("2026-04-30"),
+    ]
+
+
+def test_monthly_leap_year_february() -> None:
+    got = occurrence_dates("monthly", _d("2028-01-30"), _d("2028-03-30"))
+    assert got == [_d("2028-01-30"), _d("2028-02-29"), _d("2028-03-30")]
+    got = occurrence_dates("monthly", _d("2027-01-30"), _d("2027-02-28"))
+    assert got[-1] == _d("2027-02-28")
+
+
+def test_monthly_crosses_year_end_and_includes_until() -> None:
+    got = occurrence_dates("monthly", _d("2026-11-15"), _d("2027-01-15"))
+    assert got == [_d("2026-11-15"), _d("2026-12-15"), _d("2027-01-15")]
+    assert occurrence_dates("monthly", _d("2026-11-15"), _d("2027-01-14"))[-1] == _d(
+        "2026-12-15"
+    )
+
+
+def test_weekly_every_seven_days() -> None:
+    got = occurrence_dates("weekly", _d("2026-01-01"), _d("2026-01-22"))
+    assert got == [
+        _d("2026-01-01"),
+        _d("2026-01-08"),
+        _d("2026-01-15"),
+        _d("2026-01-22"),
+    ]
+
+
+def test_start_after_until_gives_nothing() -> None:
+    assert occurrence_dates("weekly", _d("2026-05-01"), _d("2026-04-30")) == []
+    assert occurrence_dates("monthly", _d("2026-05-01"), _d("2026-04-30")) == []
+    assert _rule(start=dt.date(2026, 5, 1)).occurrences(_d("2026-04-30")) == []
+
+
+def test_end_before_until_stops_at_end() -> None:
+    rule = _rule(start=dt.date(2026, 1, 31), end=dt.date(2026, 2, 28))
+    assert rule.occurrences(_d("2026-12-31")) == [_d("2026-01-31"), _d("2026-02-28")]
+    assert rule.due_through(_d("2026-12-31")) == _d("2026-02-28")
+    assert rule.due_through(_d("2026-02-01")) == _d("2026-02-01")
+
+
+def test_pending_skips_up_to_watermark() -> None:
+    rule = _rule(start=dt.date(2026, 1, 31), applied_through=dt.date(2026, 2, 28))
+    assert rule.pending(_d("2026-04-30")) == [_d("2026-03-31"), _d("2026-04-30")]
+    assert rule.pending(_d("2026-02-01")) == []
+
+
+def test_occurrences_stop_at_max_date() -> None:
+    assert occurrence_dates("monthly", _d("9999-11-30"), dt.date.max) == [
+        _d("9999-11-30"),
+        _d("9999-12-30"),
+    ]
+    assert occurrence_dates("weekly", _d("9999-12-25"), dt.date.max) == [
+        _d("9999-12-25")
+    ]
+
+
+def test_unknown_frequency_rejected_by_occurrence_dates() -> None:
+    with pytest.raises(ValidationError):
+        occurrence_dates("daily", _d("2026-01-01"), _d("2026-01-05"))
+
+
+def test_watermark_round_trips_and_is_validated() -> None:
+    rule = _rule(applied_through=dt.date(2026, 2, 28))
+    assert rule.to_dict()["applied_through"] == "2026-02-28"
+    assert RecurringRule.from_dict(rule.to_dict()) == rule
+    assert "applied_through" not in _rule().to_dict()
+    with pytest.raises(ValidationError):
+        _rule(applied_through="2026-02-28")
+    with pytest.raises(ValidationError):
+        RecurringRule.from_dict({**_rule().to_dict(), "applied_through": 5})

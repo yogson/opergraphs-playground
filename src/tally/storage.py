@@ -24,6 +24,7 @@ which is what ``next_id`` is for.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import datetime as dt
 import json
 import os
@@ -303,6 +304,45 @@ class ExpenseStore:
         kept = [r for r in snapshot.rules if r.id != rule_id]
         self._write(snapshot, snapshot.next_id, snapshot.expenses, rules=kept)
         return removed
+
+    def apply_rules(self, until: dt.date) -> list[Expense]:
+        """Create every expense due up to ``until`` and advance the watermarks.
+
+        Each rule only produces occurrences after its ``applied_through`` date,
+        so a repeated run never duplicates (and never revives a removed
+        expense). New expenses, ``next_id`` and watermarks are saved with one
+        atomic write; nothing is written if there is nothing to change. Returns
+        the created expenses ordered by date, then id.
+        """
+        snapshot = self._read()
+        created: list[Expense] = []
+        rules: list[RecurringRule] = []
+        next_id = snapshot.next_id
+        for rule in snapshot.rules:
+            for date in rule.pending(until):
+                created.append(
+                    Expense(
+                        id=next_id,
+                        date=date,
+                        amount=rule.amount,
+                        category=rule.category,
+                        note=rule.note,
+                    )
+                )
+                next_id += 1
+            through = rule.due_through(until)
+            mark = rule.applied_through
+            if through >= rule.start and (mark is None or through > mark):
+                rule = dataclasses.replace(rule, applied_through=through)
+            rules.append(rule)
+        if rules != list(snapshot.rules):
+            self._write(
+                snapshot,
+                next_id,
+                [*snapshot.expenses, *created],
+                rules=rules,
+            )
+        return sorted(created, key=lambda expense: (expense.date, expense.id))
 
     # -- internals -------------------------------------------------------
 

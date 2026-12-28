@@ -222,6 +222,15 @@ def build_parser() -> argparse.ArgumentParser:
     recur_add.set_defaults(handler=_cmd_recur_add)
     recur_list = recur_commands.add_parser("list", help="list recurring rules")
     recur_list.set_defaults(handler=_cmd_recur_list)
+    recur_apply = recur_commands.add_parser(
+        "apply", help="create the expenses that are due from the rules"
+    )
+    recur_apply.add_argument(
+        "--until",
+        type=_date_arg,
+        help="create occurrences up to and including this date (default: today)",
+    )
+    recur_apply.set_defaults(handler=_cmd_recur_apply)
     recur_remove = recur_commands.add_parser(
         "remove", help="delete a rule by id (created expenses are kept)"
     )
@@ -330,6 +339,24 @@ def _cmd_recur_list(store: ExpenseStore, args: argparse.Namespace) -> str:
 
 def _cmd_recur_remove(store: ExpenseStore, args: argparse.Namespace) -> str:
     return "Removed rule " + describe_rule(store.remove_rule(args.id))
+
+
+def _cmd_recur_apply(store: ExpenseStore, args: argparse.Namespace) -> str:
+    until: dt.date = args.until if args.until is not None else today()
+    created = store.apply_rules(until)
+    lines = [_describe(e.id, e.date, e.amount, e.category) for e in created]
+    lines.append(f"Created: {len(created)}")
+    if created:
+        budgets = store.budgets()
+        expenses = store.load()
+        touched = sorted({(e.month, e.category) for e in created})
+        for month, category in touched:
+            warning = over_budget_warning(
+                budgets, expenses, category=category, month=month
+            )
+            if warning is not None:
+                print(f"{PROG}: warning: {warning}", file=sys.stderr)
+    return "\n".join(lines)
 
 
 # -- entry points ---------------------------------------------------------------

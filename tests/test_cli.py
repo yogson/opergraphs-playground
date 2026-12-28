@@ -1047,3 +1047,109 @@ def test_rules_survive_budget_set_and_import_via_cli(
     )
     assert run(capsys, "--db", db, "import", str(csv_file))[0] == 0
     assert "rent" in run(capsys, "--db", db, "recur", "list")[1]
+
+
+# -- recur apply -------------------------------------------------------------------
+
+
+def _rule_args(
+    *extra: str, category: str = "rent", start: str = "2026-01-31"
+) -> list[str]:
+    return [
+        "recur",
+        "add",
+        category,
+        "100",
+        "--every",
+        "monthly",
+        "--start",
+        start,
+        *extra,
+    ]
+
+
+def test_recur_apply_defaults_to_today_and_prints_lines(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, *_rule_args())
+    code, out, err = run(capsys, "--db", db, "recur", "apply")
+    assert code == 0
+    assert out == (
+        "#1: 2026-01-31 100.00 rent\n#2: 2026-02-28 100.00 rent\nCreated: 2\n"
+    )
+    assert err == ""
+    assert "2026-02-28  100.00  rent" in run(capsys, "--db", db, "list")[1]
+
+
+def test_recur_apply_twice_creates_nothing(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, *_rule_args())
+    run(capsys, "--db", db, "recur", "apply", "--until", "2026-03-31")
+    for until in ("2026-03-31", "2026-01-01"):
+        assert run(capsys, "--db", db, "recur", "apply", "--until", until) == (
+            0,
+            "Created: 0\n",
+            "",
+        )
+
+
+def test_recur_apply_nothing_due_prints_only_summary(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    assert run(capsys, "--db", db, "recur", "apply") == (0, "Created: 0\n", "")
+    run(capsys, "--db", db, *_rule_args(start="2026-06-01"))
+    assert run(capsys, "--db", db, "recur", "apply") == (0, "Created: 0\n", "")
+
+
+def test_recur_apply_removed_expense_stays_removed_and_rule_removal_keeps_rest(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, *_rule_args(start="2026-01-01"))
+    run(capsys, "--db", db, "recur", "apply", "--until", "2026-02-01")
+    run(capsys, "--db", db, "remove", "1")
+    out = run(capsys, "--db", db, "recur", "apply", "--until", "2026-03-01")[1]
+    assert out == "#3: 2026-03-01 100.00 rent\nCreated: 1\n"
+    run(capsys, "--db", db, "recur", "remove", "1")
+    assert run(capsys, "--db", db, "list")[1].count("rent") == 2
+
+
+def test_recur_apply_warns_once_per_category_and_month(
+    capsys: pytest.CaptureFixture[str], db_path: Path
+) -> None:
+    db = str(db_path)
+    run(capsys, "--db", db, "budget", "set", "gym", "150")
+    run(capsys, "--db", db, "budget", "set", "rent", "100")
+    run(
+        capsys,
+        "--db",
+        db,
+        "recur",
+        "add",
+        "gym",
+        "100",
+        "--every",
+        "weekly",
+        "--start",
+        "2026-01-19",
+    )
+    run(capsys, "--db", db, *_rule_args(start="2026-01-05"))
+    code, out, err = run(capsys, "--db", db, "recur", "apply", "--until", "2026-02-09")
+    assert code == 0
+    assert out.splitlines()[-1] == "Created: 6"
+    lines = err.splitlines()
+    assert all(line.startswith("tally: warning: ") for line in lines)
+    assert [line.split(" is over")[0].split()[-1] for line in lines] == ["gym", "gym"]
+    assert "2026-01 budget" in lines[0]
+    assert "2026-02 budget" in lines[1]
+    assert not any("rent" in line for line in lines)
+
+
+def test_recur_apply_bad_until_exits_2(db_path: Path) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--db", str(db_path), "recur", "apply", "--until", "tomorrow"])
+    assert exc.value.code == 2
